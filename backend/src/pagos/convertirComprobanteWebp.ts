@@ -40,9 +40,23 @@ export interface DepsConversionWebp {
   }) => Promise<{ comprobanteId: string; yaExistia: boolean }>;
   registrarError: (intentoId: string, error: string) => Promise<void>;
   convertir?: (datos: Buffer) => Promise<Buffer>;
+  logError?: (mensaje: string, detalle?: unknown) => void;
 }
 
 const enCurso = new Set<string>();
+const reintentosRecuperacion = new Map<string, number>();
+const MAX_REINTENTOS_RECUPERACION = 3;
+const INTERVALO_RECUPERACION_MS = 60_000;
+
+function logErrorPorDefecto(mensaje: string, detalle?: unknown) {
+  const texto =
+    detalle instanceof Error
+      ? detalle.message
+      : typeof detalle === "string"
+        ? detalle
+        : "";
+  console.error(`[comprobante-webp] ${mensaje}${texto ? `: ${texto}` : ""}`);
+}
 
 export function nombreArchivoWebp(nombreOriginal: string): string {
   const soloNombre = nombreOriginal.split(/[\\/]/).pop() ?? nombreOriginal;
@@ -121,10 +135,12 @@ export async function procesarConversionComprobante(
 ): Promise<boolean> {
   if (enCurso.has(intentoId)) return false;
   enCurso.add(intentoId);
+  const logError = deps.logError ?? logErrorPorDefecto;
   let claveDefinitiva: string | null = null;
   try {
     const fila = await deps.leerProcesamiento(intentoId);
     if (!fila || fila.estado !== "PROCESANDO" || !fila.ruta_temporal) {
+      reintentosRecuperacion.delete(intentoId);
       return false;
     }
 
@@ -151,16 +167,22 @@ export async function procesarConversionComprobante(
     }
     claveDefinitiva = null;
     await deps.borrarTemporal(fila.ruta_temporal);
+    reintentosRecuperacion.delete(intentoId);
     return true;
   } catch (error) {
+    logError(`Error procesando intento ${intentoId}`, error);
     if (claveDefinitiva) {
-      await deps.borrarDefinitivos([claveDefinitiva]).catch(() => {});
+      await deps.borrarDefinitivos([claveDefinitiva]).catch((err) => {
+        logError(`No se pudo limpiar archivo definitivo huérfano para intento ${intentoId}`, err);
+      });
     }
     const mensaje =
       error instanceof Error && /tamaño permitido/i.test(error.message)
         ? "La imagen convertida supera el tamaño máximo permitido por la cooperativa. Sube una imagen más ligera o PDF."
         : "No se pudo convertir la imagen del comprobante a WebP. Puedes reintentar o subir otro archivo.";
-    await deps.registrarError(intentoId, mensaje).catch(() => {});
+    await deps.registrarError(intentoId, mensaje).catch((err) => {
+      logError(`No se pudo registrar estado ERROR para intento ${intentoId}`, err);
+    });
     return false;
   } finally {
     enCurso.delete(intentoId);
@@ -173,18 +195,68 @@ export function encolarConversionComprobante(intentoId: string) {
   });
 }
 
+export interface DepsRecuperacionComprobantes {
+  listarPendientes?: () => Promise<string[]>;
+  procesar?: (intentoId: string) => Promise<boolean>;
+  maxReintentos?: number;
+  registroReintentos?: Map<string, number>;
+  logError?: (mensaje: string, detalle?: unknown) => void;
+}
+
+/** Recupera procesamientos pendientes en estado PROCESANDO con tope de reintentos y trazabilidad. */
+export async function recuperarPendientesComprobantes(
+  deps: DepsRecuperacionComprobantes = {},
+): Promise<number> {
+  const logError = deps.logError ?? logErrorPorDefecto;
+  const maxReintentos = deps.maxReintentos ?? MAX_REINTENTOS_RECUPERACION;
+  const mapaReintentos = deps.registroReintentos ?? reintentosRecuperacion;
+  const listar =
+    deps.listarPendientes ??
+    (async () =>
+      (
+        await pool.query<{ intento_id: string }>(
+          "SELECT intento_id FROM transporte.listar_procesamientos_pendientes()",
+        )
+      ).rows.map((r) => r.intento_id));
+  const procesar = deps.procesar ?? procesarConversionComprobante;
+
+  let pendientes: string[];
+  try {
+    pendientes = await listar();
+  } catch (error) {
+    logError("No se pudieron listar comprobantes pendientes de conversión", error);
+    return 0;
+  }
+
+  let recuperados = 0;
+  for (const intentoId of pendientes) {
+    if (enCurso.has(intentoId)) continue;
+    const previos = mapaReintentos.get(intentoId) ?? 0;
+    if (previos >= maxReintentos) {
+      logError(
+        `Intento ${intentoId} alcanzó el límite de recuperación (${maxReintentos}); queda en espera de reintento manual`,
+      );
+      continue;
+    }
+    mapaReintentos.set(intentoId, previos + 1);
+    try {
+      const ok = await procesar(intentoId);
+      if (ok) {
+        mapaReintentos.delete(intentoId);
+        recuperados += 1;
+      }
+    } catch (error) {
+      logError(`Fallo inesperado recuperando intento ${intentoId}`, error);
+    }
+  }
+  return recuperados;
+}
+
 export function iniciarProcesamientoComprobantes() {
-  const reanudar = () => {
-    pool
-      .query<{ intento_id: string }>(
-        "SELECT intento_id FROM transporte.listar_procesamientos_pendientes()",
-      )
-      .then((res) => {
-        for (const row of res.rows) {
-          encolarConversionComprobante(row.intento_id);
-        }
-      })
-      .catch(() => {});
-  };
-  setTimeout(reanudar, 1_500).unref();
+  setTimeout(() => {
+    void recuperarPendientesComprobantes();
+  }, 1_500).unref();
+  setInterval(() => {
+    void recuperarPendientesComprobantes();
+  }, INTERVALO_RECUPERACION_MS).unref();
 }

@@ -40,6 +40,13 @@ export interface OficinaCooperativa {
   telefono: string;
   activa: boolean;
 }
+export interface ConductorFlota {
+  id: string;
+  nombres: string;
+  apellidos: string;
+  email?: string;
+  telefono?: string;
+}
 export interface BusResumenFlota {
   id: string;
   unidad: string;
@@ -49,6 +56,8 @@ export interface BusResumenFlota {
   carroceria?: string;
   grupo_id?: string;
   grupo_nombre?: string;
+  conductor_principal_id?: string | null;
+  conductor_secundario_id?: string | null;
   pisos?: number;
   asientos_normal?: number;
   asientos_vip?: number;
@@ -64,6 +73,7 @@ export interface CatalogosEditor {
   chasis?: string[];
   carrocerias?: string[];
   ambitoOperacion?: 'INTERPROVINCIAL' | 'URBANA' | 'RURAL';
+  conductores?: ConductorFlota[];
 }
 export const editorApi = {
   ambitos: (permiso: string) => http<{ cooperativas: { id: string; nombre: string }[] }>('/mikel/ambitos/' + encodeURIComponent(permiso)),

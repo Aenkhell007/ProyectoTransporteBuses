@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { IconoBiblioteca } from '../ui/IconoBiblioteca';
-import type { BusResumenFlota } from '../../features/flota/editorApi';
+import type { BusResumenFlota, ConductorFlota } from '../../features/flota/editorApi';
 
 export type CategoriaAsientosBus = 'NORMAL' | 'VIP' | 'MIXTO';
 
@@ -23,9 +23,14 @@ interface Props {
   cooperativaId: string;
   buses: BusResumenFlota[];
   grupos: { id: string; nombre: string }[];
+  conductores?: ConductorFlota[];
 }
 
-export default function FlotaBusesVista({ cooperativaId, buses, grupos }: Props) {
+export default function FlotaBusesVista({ cooperativaId, buses, grupos, conductores = [] }: Props) {
+  const nombresConductor = useMemo(
+    () => new Map(conductores.map((c) => [c.id, `${c.nombres} ${c.apellidos}`.trim()])),
+    [conductores],
+  );
   const [busqueda, setBusqueda] = useState('');
   const [categoriaFiltro, setCategoriaFiltro] = useState<'TODOS' | CategoriaAsientosBus>('TODOS');
   const [estadoFiltro, setEstadoFiltro] = useState<'TODOS' | 'ACTIVOS' | 'INACTIVOS'>('TODOS');
@@ -324,6 +329,20 @@ export default function FlotaBusesVista({ cooperativaId, buses, grupos }: Props)
                     <div className="flex items-center gap-1.5 text-xs font-medium text-blue-900">
                       <IconoBiblioteca nombre="grupo" className="size-3.5 text-blue-600" />
                       <span>Grupo: {b.grupo_nombre}</span>
+                    </div>
+                  )}
+
+                  {(b.conductor_principal_id || b.conductor_secundario_id) && (
+                    <div className="flex items-start gap-1.5 text-xs text-slate-700">
+                      <IconoBiblioteca nombre="persona" className="mt-0.5 size-3.5 shrink-0 text-emerald-700" />
+                      <span className="truncate">
+                        {[
+                          b.conductor_principal_id ? (nombresConductor.get(b.conductor_principal_id) ?? 'Principal asignado') : null,
+                          b.conductor_secundario_id ? `${nombresConductor.get(b.conductor_secundario_id) ?? 'Segundo conductor'} (relevo)` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || 'Tripulación titular asignada'}
+                      </span>
                     </div>
                   )}
 

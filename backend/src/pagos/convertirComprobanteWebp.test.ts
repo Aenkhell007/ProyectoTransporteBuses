@@ -6,6 +6,7 @@ import {
   convertirImagenComprobanteAWebp,
   nombreArchivoWebp,
   procesarConversionComprobante,
+  recuperarPendientesComprobantes,
   type DepsConversionWebp,
   type ProcesamientoComprobanteFila,
 } from "./convertirComprobanteWebp";
@@ -130,4 +131,115 @@ test("procesarConversionComprobante conserva archivo temporal en fallo y complet
   assert.equal(comprobantesGuardados, 1);
   assert.equal(temporalesBorrados.length, 1);
   assert.equal(rutaTemporal, null);
+});
+
+test("procesarConversionComprobante registra log si falla registrarError y recuperarPendientes respeta limite de reintentos", async () => {
+  const intentoId = randomUUID();
+  const logs: string[] = [];
+  let estadoActual: "PROCESANDO" | "ERROR" | "LISTO" = "PROCESANDO";
+  let comprobantesGuardados = 0;
+  let fallarCompletar = true;
+
+  const pngValido = await sharp({
+    create: { width: 80, height: 80, channels: 3, background: "#ffffff" },
+  })
+    .png()
+    .toBuffer();
+
+  const deps: DepsConversionWebp = {
+    leerProcesamiento: async () => ({
+      intento_id: intentoId,
+      reserva_id: randomUUID(),
+      cooperativa_id: randomUUID(),
+      actor_id: randomUUID(),
+      estado: estadoActual,
+      nombre_original: "voucher.png",
+      mime_original: "image/png",
+      sha256_original: "a".repeat(64),
+      referencia: "REF-456",
+      ruta_temporal: `_tmp/${intentoId}.raw`,
+      comprobante_id: null,
+    }),
+    leerTemporal: async () => pngValido,
+    borrarTemporal: async () => {},
+    escribirDefinitivo: async (_datos, nombre) => ({
+      id: randomUUID(),
+      clave: `def/${nombre}`,
+      sha256: "b".repeat(64),
+    }),
+    borrarDefinitivos: async () => {},
+    completar: async () => {
+      if (fallarCompletar) throw new Error("DB caída temporalmente");
+      comprobantesGuardados += 1;
+      estadoActual = "LISTO";
+      return { comprobanteId: randomUUID(), yaExistia: false };
+    },
+    registrarError: async () => {
+      throw new Error("No se pudo guardar error en BD");
+    },
+    logError: (msg) => logs.push(msg),
+  };
+
+  // Aunque registrarError falle, logError deja rastro con intentoId y no propaga excepción
+  const ok = await procesarConversionComprobante(intentoId, deps);
+  assert.equal(ok, false);
+  assert.ok(logs.some((l) => l.includes(intentoId)));
+
+  // Recuperación periódica reintenta, respeta el tope cuando falla y completa sin duplicar cuando la BD vuelve
+  const mapaReintentos = new Map<string, number>();
+  let intentosProcesar = 0;
+  const recuperar = () =>
+    recuperarPendientesComprobantes({
+      listarPendientes: async () => (estadoActual === "PROCESANDO" ? [intentoId] : []),
+      procesar: async (id) => {
+        intentosProcesar += 1;
+        return procesarConversionComprobante(id, deps);
+      },
+      maxReintentos: 2,
+      registroReintentos: mapaReintentos,
+      logError: (msg) => logs.push(msg),
+    });
+
+  assert.equal(await recuperar(), 0);
+  assert.equal(await recuperar(), 0);
+  assert.equal(await recuperar(), 0); // bloqueado por límite=2
+  assert.equal(intentosProcesar, 2);
+
+  // Con mapa reiniciado (ej. nuevo ciclo/recuperación) y BD saludable, completa exactamente 1 vez
+  fallarCompletar = false;
+  mapaReintentos.clear();
+  assert.equal(await recuperar(), 1);
+  assert.equal(comprobantesGuardados, 1);
+});
+
+test("procesarConversionComprobante evita ejecuciones simultáneas duplicadas para el mismo intentoId", async () => {
+  const intentoId = randomUUID();
+  let ejecucionesLectura = 0;
+  let liberarLectura!: () => void;
+  const espera = new Promise<void>((resolve) => {
+    liberarLectura = resolve;
+  });
+
+  const deps: DepsConversionWebp = {
+    leerProcesamiento: async () => {
+      ejecucionesLectura += 1;
+      await espera;
+      return null;
+    },
+    leerTemporal: async () => Buffer.alloc(0),
+    borrarTemporal: async () => {},
+    escribirDefinitivo: async () => ({ id: randomUUID(), clave: "x", sha256: "c".repeat(64) }),
+    borrarDefinitivos: async () => {},
+    completar: async () => ({ comprobanteId: randomUUID(), yaExistia: false }),
+    registrarError: async () => {},
+    logError: () => {},
+  };
+
+  const p1 = procesarConversionComprobante(intentoId, deps);
+  const p2 = procesarConversionComprobante(intentoId, deps);
+  liberarLectura();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1, false);
+  assert.equal(r2, false);
+  assert.equal(ejecucionesLectura, 1);
 });

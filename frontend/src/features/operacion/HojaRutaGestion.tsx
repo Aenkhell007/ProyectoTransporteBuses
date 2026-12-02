@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { guardarOperacion, hoy, sumarDias, type Asignacion, type Viaje } from './api';
+import {
+  claveBusDia,
+  claveCelda,
+  estadoConductorEnCelda as evaluarEstadoConductor,
+  etiquetaDia as etiqueta,
+  preseleccionarTripulacionDeBus as calcularPreseleccionTripulacion,
+  salidaEnMs,
+} from './hojaRutaHelpers';
 import { busPuedeTrabajarDia, cupoDiarioOperativo, normalizarReglasJornada } from './reglasJornada';
 import {
   useOperacion,
@@ -19,23 +27,15 @@ import {
 
 const GRUPO_TODOS = 'TODOS';
 
-const etiqueta = (dia: string) =>
-  new Date(dia + 'T12:00Z').toLocaleDateString('es-EC', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    timeZone: 'UTC',
-  });
-
-const claveCelda = (fecha: string, frecuenciaId: string) => `${fecha}::${frecuenciaId}`;
-const claveBusDia = (busId: string, dia: string) => `${busId}::${dia}`;
-const salidaEnMs = (fecha: string, hora: string) => Date.parse(`${fecha}T${hora}:00-05:00`);
-
 export default function HojaRutaGestion() {
   const a = useOperacion(6, 'planificacion');
   const d = a.datos;
   const [grupo, setGrupo] = useState(GRUPO_TODOS);
   const [borradorCeldas, setBorradorCeldas] = useState<Record<string, string>>({});
+  const [borradorConductores, setBorradorConductores] = useState<
+    Record<string, { conductorId: string | null; conductorSecundarioId: string | null }>
+  >({});
+  const [celdaTripulacion, setCeldaTripulacion] = useState<{ fecha: string; freqId: string } | null>(null);
   const [paradasDia, setParadasDia] = useState<Record<string, string[]>>({});
   const [avisos, setAvisos] = useState<string[]>([]);
   const [diaMovil, setDiaMovil] = useState(a.desde);
@@ -93,6 +93,8 @@ export default function HojaRutaGestion() {
 
   useEffect(() => {
     setBorradorCeldas({});
+    setBorradorConductores({});
+    setCeldaTripulacion(null);
     setParadasDia({});
     setAvisos([]);
     setDiaMovil(a.desde);
@@ -203,6 +205,52 @@ export default function HojaRutaGestion() {
     const k = claveCelda(fecha, freqId);
     if (k in borradorCeldas) return borradorCeldas[k];
     return actualesPorCelda.get(k)?.bus_id ?? '';
+  }
+
+  function tripulacionEnCelda(fecha: string, freqId: string): { conductorId: string | null; conductorSecundarioId: string | null } {
+    const k = claveCelda(fecha, freqId);
+    if (k in borradorConductores) return borradorConductores[k];
+    const v = actualesPorCelda.get(k);
+    return {
+      conductorId: v?.conductor_id ?? null,
+      conductorSecundarioId: v?.conductor_secundario_id ?? null,
+    };
+  }
+
+  const nombreConductorPorId = useMemo(
+    () => new Map((d?.conductores ?? []).map((c) => [c.id, c.nombre])),
+    [d?.conductores],
+  );
+
+  const contextoConductores = {
+    frecuencias: d?.frecuencias ?? [],
+    viajes: d?.viajes ?? [],
+    indisponibilidadesConductor: d?.indisponibilidadesConductor ?? [],
+    dias,
+    busEnCelda,
+    tripulacionEnCelda,
+  };
+
+  function estadoConductorEnCelda(
+    conductorId: string,
+    fecha: string,
+    freqId: string,
+    extrasOcupados: ReadonlyArray<{ cid: string; ini: number; fin: number }> = [],
+  ) {
+    return evaluarEstadoConductor(contextoConductores, conductorId, fecha, freqId, extrasOcupados);
+  }
+
+  function preseleccionarTripulacionDeBus(busId: string, fecha: string, freqId: string) {
+    return calcularPreseleccionTripulacion(
+      {
+        ...contextoConductores,
+        buses: d?.buses ?? [],
+        conductoresActivos: new Set(nombreConductorPorId.keys()),
+      },
+      busId,
+      fecha,
+      freqId,
+    );
   }
 
   function esPublicado(fecha: string, freqId: string): boolean {
@@ -378,6 +426,16 @@ export default function HojaRutaGestion() {
       }
       return next;
     });
+    setBorradorConductores((prev) => {
+      const next = {
+        ...prev,
+        [claveCelda(fecha, freqId)]: preseleccionarTripulacionDeBus(nuevoBusId, fecha, freqId),
+      };
+      if (otraFreq) {
+        next[claveCelda(fecha, otraFreq.id)] = preseleccionarTripulacionDeBus(reemplazo, fecha, otraFreq.id);
+      }
+      return next;
+    });
 
     setParadasDia((prev) => {
       const base = prev[fecha] ?? stopsActuales;
@@ -435,6 +493,10 @@ export default function HojaRutaGestion() {
         ...prev,
         [claveCelda(fecha, freqConNuevoBus.id)]: reemplazo,
       }));
+      setBorradorConductores((prev) => ({
+        ...prev,
+        [claveCelda(fecha, freqConNuevoBus.id)]: preseleccionarTripulacionDeBus(reemplazo, fecha, freqConNuevoBus.id),
+      }));
       const siguientes = [...stops];
       if (!busSaliente && reemplazo) {
         const idxReemplazo = siguientes.indexOf(reemplazo);
@@ -464,20 +526,29 @@ export default function HojaRutaGestion() {
         if (saved?.estado === 'PUBLICADO' || saved?.estado === 'EN_RUTA') continue;
         const buscado = k in borradorCeldas ? borradorCeldas[k] : saved?.bus_id ?? '';
         if (!buscado) continue;
-        if (!saved || buscado !== saved.bus_id) {
+        const trip = k in borradorConductores
+          ? borradorConductores[k]
+          : { conductorId: saved?.conductor_id ?? null, conductorSecundarioId: saved?.conductor_secundario_id ?? null };
+        const cambioBus = !saved || buscado !== saved.bus_id;
+        const cambioConductor =
+          saved !== undefined &&
+          (trip.conductorId !== (saved.conductor_id ?? null) ||
+            trip.conductorSecundarioId !== (saved.conductor_secundario_id ?? null));
+        if (cambioBus || cambioConductor) {
           lista.push({
             id: saved?.id,
             version: saved?.version,
             fecha,
             frecuenciaId: f.id,
             busId: buscado,
-            conductorId: saved?.conductor_id ?? undefined,
+            conductorId: trip.conductorId ?? null,
+            conductorSecundarioId: trip.conductorSecundarioId ?? null,
           });
         }
       }
     }
     return lista;
-  }, [diasVigentes, frecuenciasGrupo, actualesPorCelda, borradorCeldas, ahoraMs]);
+  }, [diasVigentes, frecuenciasGrupo, actualesPorCelda, borradorCeldas, borradorConductores, ahoraMs]);
 
   const borradoresGrupo = useMemo(
     () =>
@@ -559,6 +630,19 @@ export default function HojaRutaGestion() {
         }
         return next;
       });
+      setBorradorConductores((prev) => {
+        const next = { ...prev };
+        for (const p of r.propuestas) {
+          const k = claveCelda(p.fecha, p.frecuenciaId);
+          if (!esPublicado(p.fecha, p.frecuenciaId)) {
+            next[k] = {
+              conductorId: p.conductorId ?? null,
+              conductorSecundarioId: p.conductorSecundarioId ?? null,
+            };
+          }
+        }
+        return next;
+      });
       if (r.paradasPorDia) setParadasDia(r.paradasPorDia);
       setAvisos(r.avisos ?? []);
       a.setMensaje(
@@ -578,6 +662,7 @@ export default function HojaRutaGestion() {
     const pendientes = cambiosPendientes;
     const datosPrevios = d;
     const borradorPrevio = borradorCeldas;
+    const conductoresPrevios = borradorConductores;
 
     setAccionEnCurso('guardar');
     a.setError('');
@@ -600,6 +685,7 @@ export default function HojaRutaGestion() {
           bus_id: item.busId,
           plano_id: bus?.plano_id ?? '',
           conductor_id: item.conductorId ?? null,
+          conductor_secundario_id: item.conductorSecundarioId ?? null,
           estado: 'BORRADOR',
           version: (item.version ?? 0) + 1,
           salida: `${item.fecha}T${freq?.hora ?? '00:00'}:00-05:00`,
@@ -614,6 +700,7 @@ export default function HojaRutaGestion() {
       return { ...prev, viajes: viajesSiguientes };
     });
     setBorradorCeldas({});
+    setBorradorConductores({});
 
     try {
       const r = await guardarOperacion<{ ids: string[]; viajes?: Viaje[]; mensaje: string }>(
@@ -665,6 +752,7 @@ export default function HojaRutaGestion() {
     } catch (e) {
       a.setDatos(datosPrevios);
       setBorradorCeldas(borradorPrevio);
+      setBorradorConductores(conductoresPrevios);
       a.setError(e instanceof Error ? e.message : 'No se pudo guardar el borrador.');
     } finally {
       setAccionEnCurso(null);
@@ -997,7 +1085,42 @@ export default function HojaRutaGestion() {
                                     );
                                   })}
                                 </select>
-                                {guardado?.estado === 'EN_RUTA' ? (
+                                {busSel && (
+                                  <div className="mt-1 flex items-center justify-between gap-1 text-[11px]">
+                                    {(() => {
+                                      const trip = tripulacionEnCelda(dia, f.id);
+                                      const n1 = trip.conductorId ? nombreConductorPorId.get(trip.conductorId) : null;
+                                      const n2 = trip.conductorSecundarioId ? nombreConductorPorId.get(trip.conductorSecundarioId) : null;
+                                      const textoTrip = n1
+                                        ? n2
+                                          ? `${n1.split(' ')[0]} + ${n2.split(' ')[0]}`
+                                          : n1.split(' ')[0]
+                                        : n2
+                                          ? n2.split(' ')[0]
+                                          : 'Sin chofer';
+                                      return bloqueada ? (
+                                        <span className="truncate text-slate-600" title={[n1, n2].filter(Boolean).join(' · ') || 'Sin chofer'}>
+                                          {textoTrip}
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          className="truncate rounded px-1.5 py-0.5 text-left font-medium text-blue-800 hover:bg-blue-50"
+                                          title="Cambiar choferes de este viaje"
+                                          onClick={() => setCeldaTripulacion({ fecha: dia, freqId: f.id })}
+                                        >
+                                          Chofer: {textoTrip}
+                                        </button>
+                                      );
+                                    })()}
+                                    {guardado?.estado === 'EN_RUTA' ? (
+                                      <span className="shrink-0 font-semibold text-blue-700">En ruta</span>
+                                    ) : publicado ? (
+                                      <span className="shrink-0 font-semibold text-green-700">Publicada</span>
+                                    ) : null}
+                                  </div>
+                                )}
+                                {!busSel && (guardado?.estado === 'EN_RUTA' ? (
                                   <span className="mt-1 block text-center text-[11px] font-semibold text-blue-700">
                                     En ruta
                                   </span>
@@ -1005,7 +1128,7 @@ export default function HojaRutaGestion() {
                                   <span className="mt-1 block text-center text-[11px] font-semibold text-green-700">
                                     Publicada
                                   </span>
-                                ) : null}
+                                ) : null)}
                               </td>
                             );
                           })}
@@ -1089,30 +1212,48 @@ export default function HojaRutaGestion() {
                         </div>
                         <p className="mb-1.5 text-xs text-slate-600">{f.ruta}</p>
                         {!(vencida && guardado?.estado !== 'EN_RUTA') && (
-                          <select
-                            aria-label={`${f.codigo} ${diaMovil}`}
-                            disabled={publicado || vencida || B === 0}
-                            className={campo}
-                            value={busSel}
-                            onChange={(e) => cambiarBusFrecuencia(diaMovil, f.id, e.target.value)}
-                          >
-                            {!guardado && <option value="">Sin asignar…</option>}
-                            {busesGrupo.map((b) => {
-                              const base = labelBus(b.id);
-                              const infoDia = estadoBusDiaMap.get(claveBusDia(b.id, diaMovil));
-                              return (
-                                <option
-                                  key={b.id}
-                                  value={b.id}
-                                  disabled={Boolean(infoDia && !infoDia.ok && b.id !== busSel)}
-                                >
-                                  {infoDia && !infoDia.ok && b.id !== busSel
-                                    ? `${base} — ${infoDia.tipo === 'MAX_TRABAJO' ? `Máx. ${reglas.maxDiasTrabajo}d` : 'Descanso'}`
-                                    : base}
-                                </option>
-                              );
-                            })}
-                          </select>
+                          <>
+                            <select
+                              aria-label={`${f.codigo} ${diaMovil}`}
+                              disabled={publicado || vencida || B === 0}
+                              className={campo}
+                              value={busSel}
+                              onChange={(e) => cambiarBusFrecuencia(diaMovil, f.id, e.target.value)}
+                            >
+                              {!guardado && <option value="">Sin asignar…</option>}
+                              {busesGrupo.map((b) => {
+                                const base = labelBus(b.id);
+                                const infoDia = estadoBusDiaMap.get(claveBusDia(b.id, diaMovil));
+                                return (
+                                  <option
+                                    key={b.id}
+                                    value={b.id}
+                                    disabled={Boolean(infoDia && !infoDia.ok && b.id !== busSel)}
+                                  >
+                                    {infoDia && !infoDia.ok && b.id !== busSel
+                                      ? `${base} — ${infoDia.tipo === 'MAX_TRABAJO' ? `Máx. ${reglas.maxDiasTrabajo}d` : 'Descanso'}`
+                                      : base}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                            {busSel && !(publicado || vencida) && (
+                              <button
+                                type="button"
+                                className="mt-1.5 text-xs font-medium text-blue-800 underline"
+                                onClick={() => setCeldaTripulacion({ fecha: diaMovil, freqId: f.id })}
+                              >
+                                {(() => {
+                                  const trip = tripulacionEnCelda(diaMovil, f.id);
+                                  const n1 = trip.conductorId ? nombreConductorPorId.get(trip.conductorId) : null;
+                                  const n2 = trip.conductorSecundarioId ? nombreConductorPorId.get(trip.conductorSecundarioId) : null;
+                                  return n1 || n2
+                                    ? `Tripulación: ${[n1, n2].filter(Boolean).join(' + ')}`
+                                    : 'Asignar choferes al viaje';
+                                })()}
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     );
@@ -1232,6 +1373,116 @@ export default function HojaRutaGestion() {
           )}
         </fieldset>
       )}
+
+      {d && celdaTripulacion && (() => {
+        const { fecha, freqId } = celdaTripulacion;
+        const freq = d.frecuencias.find((f) => f.id === freqId);
+        const busId = busEnCelda(fecha, freqId);
+        const bus = d.buses.find((b) => b.id === busId);
+        const trip = tripulacionEnCelda(fecha, freqId);
+        const k = claveCelda(fecha, freqId);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="titulo-tripulacion-viaje"
+            className="fixed inset-0 z-50 grid place-items-center bg-slate-950/45 p-4"
+          >
+            <div className="w-full max-w-md rounded-xl border border-blue-100 bg-white p-5 text-blue-950 shadow-2xl">
+              <h2 id="titulo-tripulacion-viaje" className="text-lg font-bold text-[#1002b4]">
+                Tripulación de la salida
+              </h2>
+              <p className="mt-1 text-xs text-slate-600">
+                {etiqueta(fecha)} · {freq?.codigo} ({freq?.hora}) · Bus {bus?.unidad}
+              </p>
+              <p className="mt-2 rounded bg-blue-50 p-2 text-xs text-blue-900">
+                Este ajuste aplica solo a este viaje y no altera la tripulación titular del bus.
+              </p>
+              <div className="mt-4 space-y-3">
+                <Campo nombre="Conductor principal">
+                  <select
+                    className={campo}
+                    value={trip.conductorId ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value || null;
+                      setBorradorConductores((prev) => ({
+                        ...prev,
+                        [k]: {
+                          conductorId: val,
+                          conductorSecundarioId: trip.conductorSecundarioId === val ? null : trip.conductorSecundarioId,
+                        },
+                      }));
+                    }}
+                  >
+                    <option value="">Sin conductor principal</option>
+                    {d.conductores.map((c) => {
+                      const estado = c.id === trip.conductorId ? 'OK' : estadoConductorEnCelda(c.id, fecha, freqId);
+                      const deshabilitado = estado !== 'OK' || c.id === trip.conductorSecundarioId;
+                      return (
+                        <option key={c.id} value={c.id} disabled={deshabilitado}>
+                          {c.nombre}
+                          {estado === 'DESCANSO' ? ' — En descanso' : estado === 'OCUPADO' ? ' — Ocupado en otro viaje' : c.id === trip.conductorSecundarioId ? ' — Asignado como relevo' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </Campo>
+                <Campo nombre="Segundo conductor / relevo (opcional)">
+                  <select
+                    className={campo}
+                    value={trip.conductorSecundarioId ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value || null;
+                      setBorradorConductores((prev) => ({
+                        ...prev,
+                        [k]: {
+                          conductorId: trip.conductorId === val ? null : trip.conductorId,
+                          conductorSecundarioId: val,
+                        },
+                      }));
+                    }}
+                  >
+                    <option value="">Sin segundo conductor</option>
+                    {d.conductores.map((c) => {
+                      const estado = c.id === trip.conductorSecundarioId ? 'OK' : estadoConductorEnCelda(c.id, fecha, freqId);
+                      const deshabilitado = estado !== 'OK' || c.id === trip.conductorId;
+                      return (
+                        <option key={c.id} value={c.id} disabled={deshabilitado}>
+                          {c.nombre}
+                          {estado === 'DESCANSO' ? ' — En descanso' : estado === 'OCUPADO' ? ' — Ocupado en otro viaje' : c.id === trip.conductorId ? ' — Asignado como principal' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </Campo>
+              </div>
+              <div className="mt-5 flex flex-wrap justify-between gap-2">
+                {bus && (bus.conductor_principal_id || bus.conductor_secundario_id) ? (
+                  <button
+                    type="button"
+                    className={boton}
+                    onClick={() =>
+                      setBorradorConductores((prev) => ({
+                        ...prev,
+                        [k]: preseleccionarTripulacionDeBus(bus.id, fecha, freqId),
+                      }))
+                    }
+                  >
+                    Restaurar titular del bus
+                  </button>
+                ) : <span />}
+                <button
+                  type="button"
+                  className={primario}
+                  onClick={() => setCeldaTripulacion(null)}
+                >
+                  Listo
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </section>
   );
 }

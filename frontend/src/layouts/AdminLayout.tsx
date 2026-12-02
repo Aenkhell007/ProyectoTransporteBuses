@@ -50,6 +50,7 @@ const tabsMovil: Record<
       { sub: "/frecuencias", label: "Horarios", icono: "calendario" },
     ],
     mas: [
+      { sub: "/personal", label: "Choferes", icono: "personas" },
       { sub: "/grupos", label: "Grupos", icono: "personas" },
       { sub: "/hoja-ruta", label: "Hoja de ruta", icono: "ruta" },
       { sub: "/abordaje", label: "Abordaje QR", icono: "boleto" },

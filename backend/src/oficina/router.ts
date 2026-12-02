@@ -13,7 +13,14 @@ import { Router } from "express";
 import type { Request, Response, NextFunction } from "express";
 import { consultarLote } from "../lecturas";
 import { sesionOficina, ErrorOficina, fechaConsulta } from "./acceso";
-import { accesoOficina, sqlTieneAccesoOficina, sqlListarReservas, alcanceReserva } from "./consultas";
+import {
+  accesoOficina,
+  sqlTieneAccesoOficina,
+  sqlListarReservas,
+  sqlResumenOficinaKpis,
+  sqlComprobantesPendientesOficina,
+  alcanceReserva,
+} from "./consultas";
 import { origenPermitido } from "../origen";
 
 export const oficinaRouter = Router();
@@ -53,10 +60,10 @@ oficinaRouter.get("/oficina/resumen", async (req, res, next) => {
     );
     res.json(
       await sesionOficina(req, async (db) => {
-        const consultaReservas = sqlListarReservas({ limite: 200 });
-        const [acceso, reservas, salidas] = await consultarLote(db, [
+        const [acceso, kpiRows, pendientes, salidas] = await consultarLote(db, [
           sqlTieneAccesoOficina(),
-          consultaReservas,
+          sqlResumenOficinaKpis(fecha),
+          sqlComprobantesPendientesOficina(50),
           {
             sql: `SELECT v.id,b.unidad,v.salida,
         (SELECT count(*)::int FROM transporte.plano_celdas pc WHERE pc.plano_id=v.plano_id AND pc.tipo='ASIENTO') AS capacidad,
@@ -71,27 +78,17 @@ oficinaRouter.get("/oficina/resumen", async (req, res, next) => {
         ]);
         if (!acceso[0]?.permitido)
           throw new ErrorOficina(403, "No tienes un ámbito de oficina autorizado.");
-        const hoy = reservas.filter(
-          (r) =>
-            r.confirmado_at &&
-            new Date(r.confirmado_at).toLocaleDateString("en-CA", {
-              timeZone: "America/Guayaquil",
-            }) === fecha,
-        );
-        const pendientes = reservas.filter(
-          (r) => r.comprobante_estado === "EN_REVISION",
-        );
+        const kpi = kpiRows[0] ?? {};
         return {
           kpis: {
-            ventasHoy:
-              hoy.reduce((s, r) => s + Number(r.pagado_centavos), 0) / 100,
-            asientosVendidos: hoy.reduce((s, r) => s + r.cantidad, 0),
-            comprobantesPendientes: pendientes.length,
-            reservasConfirmadas: hoy.length,
+            ventasHoy: Number(kpi.ventas_centavos ?? 0) / 100,
+            asientosVendidos: Number(kpi.asientos_vendidos ?? 0),
+            comprobantesPendientes: Number(kpi.comprobantes_pendientes ?? 0),
+            reservasConfirmadas: Number(kpi.reservas_confirmadas ?? 0),
           },
           comprobantesPendientes: pendientes.map((r) => ({
             id: r.comprobante_id,
-            reserva: r.compra_codigo ?? r.id,
+            reserva: r.compra_codigo ?? r.reserva_id,
             cliente: r.cliente,
             viaje: r.ruta,
             monto: Number(r.reportado_centavos) / 100,

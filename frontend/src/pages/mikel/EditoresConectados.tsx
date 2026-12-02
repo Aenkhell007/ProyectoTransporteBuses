@@ -97,7 +97,7 @@ function CompatibilidadesDeCooperativa({ cooperativaId }: { cooperativaId: strin
 export function BusesConectados() { return <ConAmbito permiso="flota.admin">{id => <BusesDeCooperativa cooperativaId={id} />}</ConAmbito>; }
 function BusesDeCooperativa({ cooperativaId }: { cooperativaId: string }) {
   const { datos, aviso } = useCarga(() => editorApi.catalogos(cooperativaId), cooperativaId, rutaAmbito('/mikel/buses', cooperativaId));
-  return datos ? <FlotaBusesVista cooperativaId={cooperativaId} buses={datos.buses} grupos={datos.grupos} /> : aviso;
+  return datos ? <FlotaBusesVista cooperativaId={cooperativaId} buses={datos.buses} grupos={datos.grupos} conductores={datos.conductores ?? []} /> : aviso;
 }
 export function BusConectado() { return <ConAmbito permiso="flota.admin">{id => <BusDeCooperativa cooperativaId={id} />}</ConAmbito>; }
 function BusDeCooperativa({ cooperativaId }: { cooperativaId: string }) {
@@ -113,6 +113,6 @@ function BusDeCooperativa({ cooperativaId }: { cooperativaId: string }) {
   const c=datos.catalogos;
   if(!c.grupos.length || !c.clases.length) return <p className="py-6">Faltan grupos activos o clases de asiento en el catálogo. Configúralos antes de registrar un bus.</p>;
   const clase=c.clases.find(k=>k.codigo==='NORMAL')??c.clases[0];
-  const inicial: BusEditorDatos = datos.bus ?? {version:1,unidad:'',placa:'',chasis:'',carroceria:'',correo:'',propietario:'',activo:true,grupoId:c.grupos[0].id,pisos:1,filas:10,celdas:plantillaNormal(10,clase.id),servicios:[],fotos:[],planoEnUso:false};
-  return <div className="py-3"><EditorBus key={id} inicial={inicial} grupos={c.grupos} ambitoOperacion={c.ambitoOperacion} clases={c.clases} servicios={c.servicios} existentes={c.buses} chasis={c.chasis ?? (inicial.chasis ? [inicial.chasis] : [])} carrocerias={c.carrocerias ?? (inicial.carroceria ? [inicial.carroceria] : [])} volverHref={"/cooperativa/buses?cooperativaId="+cooperativaId} onGuardar={async(d,f,v)=>{const r=await editorApi.guardarBus(d,f,v,cooperativaId); if(r.id!==id)navigate(`/cooperativa/buses/${r.id}?cooperativaId=${cooperativaId}`,{replace:true});return r;}} /></div>;
+  const inicial: BusEditorDatos = datos.bus ?? {version:1,unidad:'',placa:'',chasis:'',carroceria:'',correo:'',propietario:'',activo:true,conductorPrincipalId:null,conductorSecundarioId:null,grupoId:c.grupos[0].id,pisos:1,filas:10,celdas:plantillaNormal(10,clase.id),servicios:[],fotos:[],planoEnUso:false};
+  return <div className="py-3"><EditorBus key={id} inicial={inicial} grupos={c.grupos} ambitoOperacion={c.ambitoOperacion} conductores={c.conductores ?? []} cooperativaId={cooperativaId} clases={c.clases} servicios={c.servicios} existentes={c.buses} chasis={c.chasis ?? (inicial.chasis ? [inicial.chasis] : [])} carrocerias={c.carrocerias ?? (inicial.carroceria ? [inicial.carroceria] : [])} volverHref={"/cooperativa/buses?cooperativaId="+cooperativaId} onGuardar={async(d,f,v)=>{const r=await editorApi.guardarBus(d,f,v,cooperativaId); if(r.id!==id)navigate(`/cooperativa/buses/${r.id}?cooperativaId=${cooperativaId}`,{replace:true});return r;}} /></div>;
 }

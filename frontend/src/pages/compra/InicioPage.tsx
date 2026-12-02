@@ -1,9 +1,12 @@
 import { FOTOS_INICIO } from "../../features/compra/fotos";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
-import type { Ciudad, DestinoDestacado } from "../../types/compra/catalogo";
+import type {
+  CatalogoBusquedaPublica,
+  DestinoDestacado,
+} from "../../types/compra/catalogo";
 import {
-  obtenerCiudades,
+  obtenerCatalogoBusqueda,
   obtenerDestinosDestacados,
 } from "../../features/compra/catalogoApi";
 import {
@@ -40,7 +43,7 @@ export function InicioPage() {
   const [params] = useSearchParams();
   const formRef = useRef<HTMLFormElement>(null);
 
-  const [ciudades, setCiudades] = useState<Ciudad[]>([]);
+  const [catalogoBusqueda, setCatalogoBusqueda] = useState<CatalogoBusquedaPublica | null>(null);
   const [estadoCiudades, setEstadoCiudades] = useState<EstadoCarga>("cargando");
   const [destinos, setDestinos] = useState<DestinoDestacado[]>([]);
   const [cargandoDestinos, setCargandoDestinos] = useState(true);
@@ -57,9 +60,9 @@ export function InicioPage() {
 
   const cargarCiudades = useCallback(() => {
     setEstadoCiudades("cargando");
-    obtenerCiudades()
-      .then((lista) => {
-        setCiudades(lista);
+    obtenerCatalogoBusqueda()
+      .then((cat) => {
+        setCatalogoBusqueda(cat);
         setEstadoCiudades("listo");
       })
       .catch(() => setEstadoCiudades("error"));
@@ -82,8 +85,12 @@ export function InicioPage() {
   }, [location.hash]);
 
   const idsCiudades = useMemo(
-    () => new Set(ciudades.map((c) => c.id)),
-    [ciudades],
+    () => new Set((catalogoBusqueda?.interprovincial.ubicaciones ?? []).map((u) => u.ciudad_id)),
+    [catalogoBusqueda],
+  );
+  const idsCiudadesIntra = useMemo(
+    () => new Set((catalogoBusqueda?.intraprovincial.ubicaciones ?? []).map((u) => u.ciudad_id)),
+    [catalogoBusqueda],
   );
 
   const cambiar = (nuevos: FormularioBusqueda) => {
@@ -98,9 +105,11 @@ export function InicioPage() {
   };
 
   const buscar = () => {
+    const validas =
+      valores.modalidad === "INTRAPROVINCIAL" ? idsCiudadesIntra : idsCiudades;
     const { criterios, errores: encontrados } = validarBusqueda(
       valores,
-      idsCiudades,
+      validas,
       hoyEnEcuador(),
     );
     setErrores(encontrados);
@@ -113,19 +122,25 @@ export function InicioPage() {
   const llevarAlFormulario = () => {
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
     formRef.current
-      ?.querySelector<HTMLSelectElement>("select")
+      ?.querySelector<HTMLInputElement>("input")
       ?.focus({ preventScroll: true });
   };
 
   const elegirDestino = (nombre: string) => {
-    const ciudad = ciudades.find(c => c.nombre.trim().localeCompare(nombre, "es", { sensitivity: "base" }) === 0);
-    if (ciudad) {
+    const u = (catalogoBusqueda?.interprovincial.ubicaciones ?? []).find(
+      (item) =>
+        item.permite_desembarque &&
+        item.ciudad.trim().localeCompare(nombre, "es", { sensitivity: "base" }) === 0,
+    );
+    if (u) {
       cambiar({
         ...valores,
-        destino: ciudad.id,
+        modalidad: undefined,
+        provincia: "",
+        destino: u.ciudad_id,
         destinoTerminal: "",
-        origen: valores.origen === ciudad.id ? "" : valores.origen,
-        origenTerminal: valores.origen === ciudad.id ? "" : valores.origenTerminal,
+        origen: valores.origen === u.ciudad_id ? "" : valores.origen,
+        origenTerminal: valores.origen === u.ciudad_id ? "" : valores.origenTerminal,
       });
     }
     llevarAlFormulario();
@@ -175,11 +190,12 @@ export function InicioPage() {
           <div className="mt-4">
             <TripSearch
               ref={formRef}
-              ciudades={ciudades}
+              catalogoBusqueda={catalogoBusqueda}
               estadoCiudades={estadoCiudades}
               onReintentar={cargarCiudades}
               valores={valores}
               onCambiar={cambiar}
+              onCambioModalidad={() => setErrores({})}
               errores={errores}
               onBuscar={buscar}
               hoy={hoy}

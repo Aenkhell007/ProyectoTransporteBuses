@@ -1,4 +1,6 @@
 import type {
+  CatalogoBusquedaPublica,
+  CatalogoIntraprovincial,
   Ciudad,
   DestinoDestacado,
   SolicitudContacto,
@@ -6,6 +8,12 @@ import type {
 import { apiCompra } from "./cliente";
 export async function obtenerCiudades(): Promise<Ciudad[]> {
   return (await apiCompra<{ data: Ciudad[] }>("/catalogos/ciudades")).data;
+}
+export function obtenerCatalogoIntraprovincial(): Promise<CatalogoIntraprovincial> {
+  return apiCompra<CatalogoIntraprovincial>("/catalogos/intraprovincial");
+}
+export function obtenerCatalogoBusqueda(): Promise<CatalogoBusquedaPublica> {
+  return apiCompra<CatalogoBusquedaPublica>("/catalogos/busqueda");
 }
 export async function obtenerDestinosDestacados(): Promise<DestinoDestacado[]> {
   return (await apiCompra<{ data: DestinoDestacado[] }>("/catalogos/destinos"))
