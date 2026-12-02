@@ -1,7 +1,7 @@
 import { Icono, type NombreIcono } from "../../components/compra/Icono";
 import "./oficina.css";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { http, leerHttpCache } from "../../services/http";
+import { ApiError, http, leerHttpCacheMeta } from "../../services/http";
 import { CargaSeccion, useMostrarCarga } from "../../components/ui/CargaSeccion";
 export const dinero = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(
@@ -71,39 +71,70 @@ export function Indicadores({items}: {items: {nombre: string; valor: string|numb
  })}</div>;
 }
 export function useConsulta<T>(ruta: string, activo = true) {
-  const inicial = activo ? leerHttpCache<T>(ruta) : null;
-  const [datos, setDatos] = useState<T | null>(inicial);
+  const [estado, setEstado] = useState<{ ruta: string; datos: T | null }>(() => ({
+    ruta,
+    datos: activo ? (leerHttpCacheMeta<T>(ruta)?.datos ?? null) : null,
+  }));
   const [error, setError] = useState("");
-  const [cargando, setCargando] = useState(activo && !inicial);
+  const [cargando, setCargando] = useState(() =>
+    activo ? !leerHttpCacheMeta<T>(ruta) : false,
+  );
   const [version, setVersion] = useState(0);
+
+  const metaRender = activo ? leerHttpCacheMeta<T>(ruta) : null;
+  const datos = !activo
+    ? null
+    : estado.ruta === ruta
+      ? estado.datos
+      : (metaRender?.datos ?? null);
+
   useEffect(() => {
     if (!activo) {
       setCargando(false);
       return;
     }
-    const c = new AbortController();
-    const enCache = version === 0 ? leerHttpCache<T>(ruta) : null;
-    if (enCache) {
-      setDatos(enCache);
+    const meta = leerHttpCacheMeta<T>(ruta);
+    if (meta) {
+      setEstado({ ruta, datos: meta.datos });
       setCargando(false);
-    } else if (!datos) {
+      setError("");
+      if (version === 0 && meta.edadMs <= 4_000) {
+        return;
+      }
+    } else {
+      setEstado((prev) => (prev.ruta === ruta ? prev : { ruta, datos: null }));
       setCargando(true);
+      setError("");
     }
-    setError("");
-    http<T>(ruta, { signal: c.signal })
+    const c = new AbortController();
+    http<T>(ruta, { signal: c.signal, revalidar: true })
       .then((d) => {
-        if (!c.signal.aborted) setDatos(d);
+        if (!c.signal.aborted) {
+          setEstado({ ruta, datos: d });
+          setError("");
+        }
       })
       .catch((e) => {
-        if (!c.signal.aborted)
+        if (c.signal.aborted) return;
+        const sinAcceso = e instanceof ApiError && (e.status === 401 || e.status === 403);
+        if (sinAcceso) {
+          setEstado({ ruta, datos: null });
+        }
+        if (sinAcceso || !meta || version > 0) {
           setError(e instanceof Error ? e.message : "No se pudo consultar.");
+        }
       })
       .finally(() => {
         if (!c.signal.aborted) setCargando(false);
       });
     return () => c.abort();
   }, [ruta, version, activo]);
-  return { datos, error, cargando, recargar: () => setVersion((v) => v + 1) };
+  return {
+    datos,
+    error,
+    cargando: !activo ? false : estado.ruta !== ruta && !metaRender ? true : cargando,
+    recargar: () => setVersion((v) => v + 1),
+  };
 }
 export function ConsultaEstado({
   cargando,

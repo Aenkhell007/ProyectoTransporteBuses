@@ -6,6 +6,7 @@ import {
   referenciaValida,
   nombreSeguro,
   uuid,
+  cabecerasArchivoPago,
 } from "./validacion";
 import { generarBoleto } from "./boleto";
 import sharp from "sharp";
@@ -15,6 +16,8 @@ import { conservarDatosCompra } from "./datos";
 import type { DatosPago } from "../../../shared/pagos";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { urlPublicaBoleto } from "./qrUrl";
+import { extraerQr } from "../abordaje/router";
 
 test("rechaza archivo vacío, sobredimensionado y MIME que no coincide con el contenido", () => {
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -44,6 +47,19 @@ test("rechaza archivo vacío, sobredimensionado y MIME que no coincide con el co
       ]),
     { status: 415 },
   );
+  const webp = Buffer.concat([
+    Buffer.from("RIFF"),
+    Buffer.from([0x10, 0, 0, 0]),
+    Buffer.from("WEBP"),
+    Buffer.from("VP8 "),
+  ]);
+  assert.equal(
+    validarArchivo(webp, "image/webp", 100, ["image/webp"]),
+    "image/webp",
+  );
+  const cabeceras = cabecerasArchivoPago("id/comprobante.webp", "image/webp", true);
+  assert.equal(cabeceras["Content-Type"], "image/webp");
+  assert.match(cabeceras["Content-Disposition"], /^inline;/);
 });
 test("valida IDs, referencia obligatoria y nombre seguro", () => {
   const id = randomUUID();
@@ -252,4 +268,28 @@ test("boleto: un logo inválido se descarta y el PDF conserva el QR", async () =
   const marca = await leerMarcaBoleto(db, "reserva-prueba");
   assert.equal(marca.logo, null);
   assert.match((await generarBoleto(datosPrueba(), marca)).toString("latin1"), /\/Subtype \/Image\b/);
+});
+
+test("urlPublicaBoleto genera enlace navegable HTTPS y conserva UUID para abordaje", () => {
+  const qr = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+  const explicita = urlPublicaBoleto(qr, undefined, {
+    BOLETO_PUBLIC_URL: "https://boletos.ejemplo.ec/",
+    FRONTEND_URL: "https://otro.ejemplo.ec",
+  } as NodeJS.ProcessEnv);
+  assert.equal(explicita, `https://boletos.ejemplo.ec/boleto/${qr}`);
+  assert.equal(extraerQr(explicita), qr);
+
+  const frontHttps = urlPublicaBoleto(qr, undefined, {
+    FRONTEND_URL: "https://grancontinental.ec/",
+    EXTRA_ORIGINS: "https://tunel.trycloudflare.com",
+  } as NodeJS.ProcessEnv);
+  assert.equal(frontHttps, `https://grancontinental.ec/boleto/${qr}`);
+
+  const porTunel = urlPublicaBoleto(qr, undefined, {
+    FRONTEND_URL: "http://127.0.0.1:5173",
+    EXTRA_ORIGINS: "https://tunel-demo.trycloudflare.com/",
+  } as NodeJS.ProcessEnv);
+  assert.equal(porTunel, `https://tunel-demo.trycloudflare.com/boleto/${qr}`);
+  assert.equal(extraerQr(porTunel), qr);
 });

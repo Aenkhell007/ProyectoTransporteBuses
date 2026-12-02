@@ -10,6 +10,7 @@ import { IconoBiblioteca, type NombreIconoBiblioteca } from "../components/ui/Ic
 import { SiteFooter } from "../components/layout";
 import { useAuth } from "../features/auth/AuthContext";
 import { precargarHttp } from "../services/http";
+import { precargarChunksPanel, precargarDestinoPanel } from "./precargaPanel";
 
 const tabsMovil: Record<
   "admin" | "oficina" | "cooperativa",
@@ -130,9 +131,11 @@ export default function AdminLayout({
       } as CSSProperties)
     : undefined;
 
-  // Precarga silenciosa de catálogos y ámbitos compartidos al entrar al panel (una sola vez en caché).
+  const esVistaPrevia = ruta.startsWith('/vista-previa/');
+
+  // Precarga silenciosa de catálogos y ámbitos compartidos al entrar al panel (una sola vez en caché, no al cambiar de pestaña).
   useEffect(() => {
-    if (!usuario || ruta.startsWith('/vista-previa/')) return;
+    if (!usuario || esVistaPrevia) return;
     if (variant === 'cooperativa') {
       const coopId = identidadActiva?.id ?? '';
       precargarHttp([
@@ -143,11 +146,26 @@ export default function AdminLayout({
         ...(coopId ? [`/mikel/buses?cooperativaId=${encodeURIComponent(coopId)}`] : []),
       ]);
     } else if (variant === 'oficina') {
-      precargarHttp(['/oficina/contexto', '/catalogos/ciudades', '/oficina/reservas', '/oficina/comprobantes']);
+      precargarHttp(['/oficina/contexto', '/catalogos/ciudades']);
     } else if (variant === 'admin') {
       precargarHttp(['/identidad/administracion', '/catalogos/ciudades']);
     }
-  }, [usuario?.id, variant, identidadActiva?.id, ruta]);
+  }, [usuario?.id, variant, identidadActiva?.id, esVistaPrevia]);
+
+  // Calentamiento diferido de chunks JS de vistas hermanas en tiempo inactivo.
+  useEffect(() => {
+    if (!usuario || esVistaPrevia) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (win.requestIdleCallback) {
+      const idleId = win.requestIdleCallback(() => precargarChunksPanel(variant), { timeout: 1500 });
+      return () => win.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(() => precargarChunksPanel(variant), 500);
+    return () => window.clearTimeout(timer);
+  }, [usuario?.id, variant, esVistaPrevia]);
 
   useEffect(() => {
     setMasAbierto(false);
@@ -237,6 +255,7 @@ export default function AdminLayout({
             <AdminSidebar
               sinLogo={panelFijo}
               variant={variant}
+              cooperativaId={identidadActiva?.id}
               logoSrc={logoSrc}
               brandName={brandName}
               colorPrimario={colorPrimario}
@@ -273,6 +292,9 @@ export default function AdminLayout({
               key={item.sub}
               to={`${homeHref}${item.sub}`}
               role="menuitem"
+              onMouseEnter={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
+              onFocus={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
+              onTouchStart={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
               onClick={() => setMasAbierto(false)}
             >
               <IconoBiblioteca nombre={item.icono} className="size-4" />
@@ -313,6 +335,9 @@ export default function AdminLayout({
             key={item.sub || "index"}
             to={`${homeHref}${item.sub}`}
             end={item.end}
+            onMouseEnter={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
+            onFocus={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
+            onTouchStart={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
             onClick={() => setMasAbierto(false)}
           >
             <IconoBiblioteca nombre={item.icono} className="size-[18px]" />

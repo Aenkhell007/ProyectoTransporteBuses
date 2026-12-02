@@ -19,7 +19,7 @@ services:
       # Demostración HTTP en 127.0.0.1:5173. En despliegue público HTTPS usar COOKIE_SECURE=true.
       COOKIE_SECURE: "${DOCKER_COOKIE_SECURE:-false}"
       PAGOS_ARCHIVOS_DIR: /app/backend/.data/pagos
-      # BIENVENIDAS_EMAIL_ACTIVO, BOLETOS_EMAIL_ACTIVO, BOLETOS_WHATSAPP_ACTIVO y BOLETOS_DESDE se definen en .env.docker.
+      # BIENVENIDAS_EMAIL_ACTIVO, BOLETOS_EMAIL_ACTIVO y BOLETOS_DESDE se definen en .env.docker.
     networks:
       - red_interna
     volumes:

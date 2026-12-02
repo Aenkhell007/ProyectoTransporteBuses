@@ -76,7 +76,7 @@ import {
   faWifi,
   faXmark
 } from '@fortawesome/free-solid-svg-icons';
-import {faWhatsapp, faPaypal} from '@fortawesome/free-brands-svg-icons';
+import {faPaypal} from '@fortawesome/free-brands-svg-icons';
 
 const iconos = {
   dinero: faMoneyBill1Wave,
@@ -107,7 +107,6 @@ const iconos = {
   chevronArriba: faChevronUp,
   chevronDerecha: faChevronRight,
   chevronIzquierda: faChevronLeft,
-  whatsapp: faWhatsapp,
   correo: faEnvelope,
   enviar: faPaperPlane,
   externo: faArrowUpRightFromSquare,

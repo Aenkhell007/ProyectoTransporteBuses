@@ -114,15 +114,37 @@ export function ComboBusqueda({
     return () => document.removeEventListener('mousedown', fuera);
   }, [actual, permitirLibre]);
 
+  const opcionesIndexadas = useMemo(
+    () =>
+      opciones.map((o) => {
+        const etiquetaNorm = normalizarBusqueda(o.etiqueta);
+        return {
+          ...o,
+          etiquetaNorm,
+          haystack: normalizarBusqueda(`${o.etiqueta} ${o.subtitulo ?? ''}`),
+        };
+      }),
+    [opciones],
+  );
+
   const filtradas = useMemo(() => {
     const q = normalizarBusqueda(texto.trim());
-    if (!q || (actual && q === normalizarBusqueda(actual.etiqueta))) return opciones;
-    return opciones.filter(
-      (o) =>
-        normalizarBusqueda(o.etiqueta).includes(q) ||
-        (o.subtitulo && normalizarBusqueda(o.subtitulo).includes(q)),
+    if (!q || (actual && q === normalizarBusqueda(actual.etiqueta))) return opcionesIndexadas;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const coincidencias = opcionesIndexadas.filter((o) =>
+      tokens.every((t) => o.haystack.includes(t)),
     );
-  }, [opciones, texto, actual]);
+    const puntaje = (etiquetaNorm: string) => {
+      if (etiquetaNorm === q) return 0;
+      if (etiquetaNorm.startsWith(q)) return 1;
+      if (tokens.some((t) => etiquetaNorm.startsWith(t))) return 2;
+      if (etiquetaNorm.includes(q)) return 3;
+      return 4;
+    };
+    return [...coincidencias].sort((a, b) => puntaje(a.etiquetaNorm) - puntaje(b.etiquetaNorm));
+  }, [opcionesIndexadas, texto, actual]);
+
+  const visibles = useMemo(() => filtradas.slice(0, 60), [filtradas]);
 
   function elegir(op: OpcionCombo) {
     onChange(op.valor);
@@ -147,29 +169,36 @@ export function ComboBusqueda({
         }}
         className="overflow-y-auto rounded-md border border-slate-200 bg-white py-1 text-sm shadow-xl"
       >
-        {filtradas.length === 0 ? (
+        {visibles.length === 0 ? (
           <li className="px-3 py-2 text-xs text-slate-500">Sin coincidencias</li>
         ) : (
-          filtradas.map((op, i) => (
-            <li
-              key={op.valor}
-              role="option"
-              aria-selected={op.valor === value}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                elegir(op);
-              }}
-              onMouseEnter={() => setActivo(i)}
-              className={`cursor-pointer px-3 py-2 ${
-                i === activo ? 'bg-blue-50 text-blue-950' : 'text-slate-800'
-              } ${op.valor === value ? 'font-semibold' : ''}`}
-            >
-              <span className="block">{op.etiqueta}</span>
-              {op.subtitulo && (
-                <span className="block text-xs text-slate-500">{op.subtitulo}</span>
-              )}
-            </li>
-          ))
+          <>
+            {visibles.map((op, i) => (
+              <li
+                key={op.valor}
+                role="option"
+                aria-selected={op.valor === value}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  elegir(op);
+                }}
+                onMouseEnter={() => setActivo(i)}
+                className={`cursor-pointer px-3 py-2 ${
+                  i === activo ? 'bg-blue-50 text-blue-950' : 'text-slate-800'
+                } ${op.valor === value ? 'font-semibold' : ''}`}
+              >
+                <span className="block">{op.etiqueta}</span>
+                {op.subtitulo && (
+                  <span className="block text-xs text-slate-500">{op.subtitulo}</span>
+                )}
+              </li>
+            ))}
+            {filtradas.length > visibles.length && (
+              <li className="border-t border-slate-100 px-3 py-1.5 text-[11px] text-slate-500">
+                Mostrando {visibles.length} de {filtradas.length} resultados — escribe para filtrar.
+              </li>
+            )}
+          </>
         )}
       </ul>
     ) : null;
@@ -211,13 +240,13 @@ export function ComboBusqueda({
           }
           if (e.key === 'ArrowDown') {
             e.preventDefault();
-            setActivo((i) => Math.min(filtradas.length - 1, i + 1));
+            setActivo((i) => Math.min(visibles.length - 1, i + 1));
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
             setActivo((i) => Math.max(0, i - 1));
-          } else if (e.key === 'Enter' && abierto && filtradas[activo]) {
+          } else if (e.key === 'Enter' && abierto && visibles[activo]) {
             e.preventDefault();
-            elegir(filtradas[activo]);
+            elegir(visibles[activo]);
           } else if (e.key === 'Escape') {
             setAbierto(false);
             if (!permitirLibre) setTexto(actual ? actual.etiqueta : '');

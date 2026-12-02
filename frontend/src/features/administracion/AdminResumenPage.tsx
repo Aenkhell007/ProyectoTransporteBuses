@@ -5,7 +5,7 @@ import {
   fetchAdminResumenData,
   mensajeErrorResumen,
 } from "./AdminResumenPage.service";
-import { leerHttpCache } from "../../services/http";
+import { ApiError, leerHttpCacheMeta } from "../../services/http";
 import { CargaSeccion, useMostrarCarga } from "../../components/ui/CargaSeccion";
 import { Icono, type NombreIcono } from "../../components/compra/Icono";
 import { Dialogo, Indicadores } from "../oficina/ui";
@@ -26,22 +26,34 @@ export function AdminResumenPage() {
     new Date().toLocaleDateString("en-CA", { timeZone: "America/Guayaquil" }),
   );
   const [estado, setEstado] = useState<EstadoResumen>(() => {
-    const cache = leerHttpCache<AdminResumenResponse>(`/admin/resumen?hasta=${encodeURIComponent(fecha)}`);
-    return cache ? { tipo: "listo", datos: cache } : { tipo: "cargando" };
+    const cache = leerHttpCacheMeta<AdminResumenResponse>(
+      `/admin/resumen?hasta=${encodeURIComponent(fecha)}`,
+    );
+    return cache ? { tipo: "listo", datos: cache.datos } : { tipo: "cargando" };
   });
   const [intento, setIntento] = useState(0);
   const mostrarCarga = useMostrarCarga(estado.tipo === "cargando", 250);
 
   useEffect(() => {
     const consulta = new AbortController();
-    const cache = intento === 0 ? leerHttpCache<AdminResumenResponse>(`/admin/resumen?hasta=${encodeURIComponent(fecha)}`) : null;
-    if (cache) setEstado({ tipo: "listo", datos: cache });
-    fetchAdminResumenData(undefined, fecha, consulta.signal)
+    const cache = leerHttpCacheMeta<AdminResumenResponse>(
+      `/admin/resumen?hasta=${encodeURIComponent(fecha)}`,
+    );
+    if (cache) {
+      setEstado({ tipo: "listo", datos: cache.datos });
+      if (intento === 0 && cache.edadMs <= 4_000) {
+        return;
+      }
+    }
+    fetchAdminResumenData(undefined, fecha, consulta.signal, true)
       .then((datos) => {
         if (!consulta.signal.aborted) setEstado({ tipo: "listo", datos });
       })
       .catch((error: unknown) => {
-        if (!consulta.signal.aborted) {
+        if (consulta.signal.aborted) return;
+        const sinAcceso =
+          error instanceof ApiError && (error.status === 401 || error.status === 403);
+        if (sinAcceso || !cache || intento > 0) {
           setEstado({ tipo: "error", mensaje: mensajeErrorResumen(error) });
         }
       });

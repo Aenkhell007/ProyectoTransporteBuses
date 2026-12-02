@@ -36,7 +36,6 @@ type Envio =
 export function ContactoSeccion() {
   const [contacto,setContacto]=useState<ContactoPublico|null>(null);
   useEffect(()=>{let vivo=true;obtenerContactoPublico().then(r=>{if(vivo)setContacto(r.data);}).catch(()=>{});return()=>{vivo=false;};},[]);
-  const whatsapp=contacto?.whatsapp&&/^\+[1-9]\d{7,14}$/.test(contacto.whatsapp)?contacto.whatsapp.slice(1):null;
   return (
     <section
       id="contacto"
@@ -51,15 +50,6 @@ export function ContactoSeccion() {
       />
       <div className="grid gap-5 lg:grid-cols-2">
         <ul className="space-y-3">
-          <Canal
-            icono="whatsapp"
-            color="bg-green-600"
-            titulo="WhatsApp"
-            texto="Escríbenos y recibe atención rápida."
-            accion={
-              whatsapp ? <a href={'https://wa.me/'+whatsapp} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-md bg-[#ff0018] px-4 text-sm font-semibold text-white hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">Escríbenos <Icono nombre="externo" className="h-4 w-4" /></a> : <span className="inline-flex min-h-11 items-center rounded-md bg-slate-100 px-4 text-sm text-slate-600">Número por confirmar</span>
-            }
-          />
           <Canal
             icono="correo"
             color="bg-red-600"
@@ -87,7 +77,7 @@ function Canal({
   texto,
   accion,
 }: {
-  icono: "whatsapp" | "correo" | "ubicacion";
+  icono: "correo" | "ubicacion";
   color: string;
   titulo: string;
   texto: ReactNode;

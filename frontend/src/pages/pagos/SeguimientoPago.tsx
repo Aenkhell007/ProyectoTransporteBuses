@@ -1,14 +1,15 @@
+import { useState } from "react";
 import {IconoBiblioteca} from '../../components/ui/IconoBiblioteca';
 import { Link } from "react-router";
 import { useFlujoPago } from "../../features/pagos/useFlujoPago";
 import EstadoConsultaPago from "../../components/pagos/EstadoConsultaPago";
-import { enlacePago } from "../../features/pagos/pagosApi";
+import { enlacePago, pagosApi } from "../../features/pagos/pagosApi";
 
 import PaymentLayout from "../../components/pagos/PaymentLayout";
 import { Icono } from "../../components/compra/Icono";
 
 type EscenarioPago =
-  "revision" | "aprobado" | "rechazado" | "vencida" | "cancelada";
+  "procesando" | "error_procesamiento" | "revision" | "aprobado" | "rechazado" | "vencida" | "cancelada";
 const mensajes = {
   cancelada: {
     titulo: "Reserva no disponible",
@@ -17,6 +18,22 @@ const mensajes = {
     detalle:
       "Consulta el estado con la cooperativa antes de realizar otro pago.",
     aviso: "El boleto de esta compra no está habilitado para viajar.",
+  },
+  procesando: {
+    titulo: "Procesando comprobante",
+    subtitulo: "Convirtiendo imagen a WebP en segundo plano…",
+    etiqueta: "Procesando WebP",
+    detalle: "Puedes seguir navegando mientras terminamos de optimizar y guardar tu imagen.",
+    aviso:
+      "Confirmaremos que el comprobante está disponible únicamente cuando se haya guardado correctamente.",
+  },
+  error_procesamiento: {
+    titulo: "No se pudo convertir el comprobante",
+    subtitulo: "Falló la conversión a WebP.",
+    etiqueta: "Error de conversión",
+    detalle: "Ocurrió un problema al procesar la imagen del comprobante.",
+    aviso:
+      "Puedes reintentar el procesamiento o adjuntar otro archivo sin duplicar ni perder comprobantes previos.",
   },
   revision: {
     titulo: "Comprobante recibido",
@@ -53,6 +70,8 @@ const mensajes = {
 };
 const estadoPagoClases: Record<EscenarioPago, string> = {
   cancelada: "bg-[#eef0f5] text-[#566071]",
+  procesando: "bg-[#dbeafe] text-[#1d4ed8]",
+  error_procesamiento: "bg-[#fee2e2] text-[#b91c1c]",
   revision: "bg-[#ffe3a7] text-[#bd4900]",
   aprobado: "bg-[#dcfce7] text-[#147044]",
   rechazado: "bg-[#fee2e2] text-[#b91c1c]",
@@ -71,6 +90,8 @@ export default function SeguimientoPago() {
     status,
     recargar,
   } = useFlujoPago();
+  const [reintentando, setReintentando] = useState(false);
+  const [errorReintento, setErrorReintento] = useState("");
   if (!datos || !reservaId || !flujo)
     return <EstadoConsultaPago {...{ cargando, error, status, recargar }} />;
   const estado: EscenarioPago =
@@ -85,21 +106,60 @@ export default function SeguimientoPago() {
       }
     : estado === "rechazado"
       ? { ...mensajes[estado], detalle: flujo?.motivoRechazo ?? "" }
-      : mensajes[estado];
+      : estado === "error_procesamiento"
+        ? {
+            ...mensajes[estado],
+            detalle: flujo?.procesamiento?.error ?? mensajes.error_procesamiento.detalle,
+          }
+        : mensajes[estado];
   const cuenta = cuentas.find((item) => item.id === flujo?.cuentaId);
-  const archivo = flujo?.comprobante?.nombre ?? "";
-  const referencia = flujo?.comprobante?.referencia || "Sin referencia";
+  const archivo =
+    estado === "procesando" || estado === "error_procesamiento"
+      ? (flujo.procesamiento?.nombreOriginal ?? flujo.comprobante?.nombre ?? "")
+      : (flujo?.comprobante?.nombre ?? "");
+  const referencia =
+    (estado === "procesando" || estado === "error_procesamiento"
+      ? flujo.procesamiento?.referencia
+      : flujo?.comprobante?.referencia) || "Sin referencia";
   const detallePago = {
     codigo: datos.compra?.codigo ?? datos.reserva.id,
-    montoReportadoCentavos: flujo?.comprobante?.montoCentavos ?? 0,
-    tamanoArchivo: `${((flujo?.comprobante?.bytes ?? 0) / 1024).toLocaleString("es-EC", { maximumFractionDigits: 1 })} KB`,
+    montoReportadoCentavos:
+      flujo?.comprobante?.montoCentavos ?? datos.intento?.totalCentavos ?? datos.reserva.total_centavos,
+    tamanoArchivo:
+      estado === "procesando"
+        ? "Convirtiendo a WebP…"
+        : estado === "error_procesamiento"
+          ? "Pendiente de conversión"
+          : `${((flujo?.comprobante?.bytes ?? 0) / 1024).toLocaleString("es-EC", { maximumFractionDigits: 1 })} KB`,
   };
+
+  async function reintentarConversion() {
+    if (!reservaId || !datos?.intento || reintentando) return;
+    setReintentando(true);
+    setErrorReintento("");
+    try {
+      await pagosApi.reintentarConversion(reservaId, datos.intento.id);
+      await recargar();
+    } catch (e) {
+      setErrorReintento(
+        e instanceof Error ? e.message : "No se pudo reintentar la conversión.",
+      );
+      await recargar();
+    } finally {
+      setReintentando(false);
+    }
+  }
 
   return (
     <PaymentLayout datos={datos} title="Estado del comprobante">
       {error && (
         <p role="alert" className="mb-3 text-red-700">
           {error} Se conserva la última consulta válida.
+        </p>
+      )}
+      {errorReintento && (
+        <p role="alert" className="mb-3 rounded bg-red-50 p-3 text-sm text-red-700">
+          {errorReintento}
         </p>
       )}
       <button
@@ -113,7 +173,9 @@ export default function SeguimientoPago() {
         {(!flujo.comprobante &&
           estado !== "vencida" &&
           estado !== "cancelada" &&
-          estado !== "aprobado") ||
+          estado !== "aprobado" &&
+          estado !== "procesando" &&
+          estado !== "error_procesamiento") ||
         flujo.estado === "seleccion" ? (
           <div className="py-[30px] [&_h2]:text-[23px] [&_h2]:font-bold [&_p]:my-3 [&_p]:mb-5 [&_p]:text-[#5d69ae]">
             <h2>Todavía no hay un comprobante para consultar</h2>
@@ -136,13 +198,15 @@ export default function SeguimientoPago() {
                   <ComprobanteRecibido estado={estado} />
                   <h2>{mensaje.titulo}</h2>
                   <p
-                    className={`mt-[3px] text-[22px] leading-[1.4] font-bold max-[761px]:mt-[2px] max-[761px]:text-[16px] ${estado === "rechazado" || estado === "vencida" ? "text-[#b72a35]" : "text-[#4d5ab2]"}`}
+                    className={`mt-[3px] text-[22px] leading-[1.4] font-bold max-[761px]:mt-[2px] max-[761px]:text-[16px] ${estado === "rechazado" || estado === "vencida" || estado === "error_procesamiento" ? "text-[#b72a35]" : "text-[#4d5ab2]"}`}
                   >
                     {mensaje.subtitulo}
                   </p>
                   <p className="mt-[5px] text-[18px] leading-[1.35] text-[#4d5ab2] max-[761px]:mt-[2px] max-[761px]:text-[14px] max-[761px]:leading-[1.5]">
                     {mensaje.detalle}
                     <br />
+                    {estado === "procesando" &&
+                      "Actualizamos el estado automáticamente mientras termina la conversión."}
                     {estado === "revision" &&
                       "Puedes consultar aquí el estado actualizado de tu pago."}
                   </p>
@@ -191,9 +255,19 @@ export default function SeguimientoPago() {
                           <span title={archivo}>{archivo}</span>
                           <small>{detallePago.tamanoArchivo}</small>
                         </span>
-                        <span className="ml-auto inline-flex items-center gap-[5px] text-[11px] whitespace-nowrap text-[#008244] [&>span]:inline-flex [&>span]:size-5 [&>span]:items-center [&>span]:justify-center [&>span]:rounded-full [&>span]:bg-[#008244] [&>span]:text-[15px] [&>span]:text-white min-[761px]:max-[1151px]:ml-2 max-[761px]:text-[10px] max-[761px]:[&>span]:size-[18px] max-[761px]:[&>span]:text-[13px]">
-                          <span aria-hidden="true">✓</span> Recibido
-                        </span>
+                        {estado === "procesando" ? (
+                          <span className="ml-auto inline-flex items-center gap-[5px] text-[11px] whitespace-nowrap text-[#1d4ed8] min-[761px]:max-[1151px]:ml-2 max-[761px]:text-[10px]">
+                            En proceso…
+                          </span>
+                        ) : estado === "error_procesamiento" ? (
+                          <span className="ml-auto inline-flex items-center gap-[5px] text-[11px] whitespace-nowrap text-[#b91c1c] min-[761px]:max-[1151px]:ml-2 max-[761px]:text-[10px]">
+                            No guardado
+                          </span>
+                        ) : (
+                          <span className="ml-auto inline-flex items-center gap-[5px] text-[11px] whitespace-nowrap text-[#008244] [&>span]:inline-flex [&>span]:size-5 [&>span]:items-center [&>span]:justify-center [&>span]:rounded-full [&>span]:bg-[#008244] [&>span]:text-[15px] [&>span]:text-white min-[761px]:max-[1151px]:ml-2 max-[761px]:text-[10px] max-[761px]:[&>span]:size-[18px] max-[761px]:[&>span]:text-[13px]">
+                            <span aria-hidden="true">✓</span> Recibido
+                          </span>
+                        )}
                       </dd>
                     </div>
                   </dl>
@@ -214,6 +288,36 @@ export default function SeguimientoPago() {
                   </span>
                   <span>{mensaje.aviso}</span>
                 </p>
+                {estado === "error_procesamiento" && (
+                  <div role="alert" className="mt-3 space-y-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900">
+                    <p className="font-semibold">
+                      {flujo.procesamiento?.error ?? "No se pudo convertir la imagen a WebP."}
+                    </p>
+                    {flujo.comprobante && (
+                      <p className="text-xs text-red-800">
+                        El comprobante guardado anteriormente ({flujo.comprobante.nombre}) permanece intacto.
+                      </p>
+                    )}
+                    <div className="flex flex-wrap gap-3 pt-1">
+                      {flujo.procesamiento?.puedeReintentar && (
+                        <button
+                          type="button"
+                          disabled={reintentando}
+                          onClick={() => void reintentarConversion()}
+                          className="inline-flex min-h-10 items-center justify-center rounded-md bg-[#ff0018] px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                        >
+                          {reintentando ? "Reintentando…" : "Reintentar conversión"}
+                        </button>
+                      )}
+                      <Link
+                        to={enlacePago("/pago/comprobante", reservaId)}
+                        className="inline-flex min-h-10 items-center justify-center rounded-md border border-blue-300 bg-white px-4 py-2 text-sm font-semibold text-blue-900 hover:bg-blue-50"
+                      >
+                        Subir otro archivo
+                      </Link>
+                    </div>
+                  </div>
+                )}
                 <dl className="mt-3 grid grid-cols-2 gap-3 rounded-md border border-blue-100 p-3 text-sm">
                   <div>
                     <dt className="text-slate-600">Monto esperado</dt>
@@ -333,15 +437,27 @@ function ComprobanteRecibido({ estado }: { estado: EscenarioPago }) {
         cy="96"
         r="30"
         fill={
-          estado === "rechazado" || estado === "vencida" ? "#db3b42" : "#007cff"
+          estado === "rechazado" || estado === "vencida" || estado === "error_procesamiento"
+            ? "#db3b42"
+            : estado === "procesando"
+              ? "#2563eb"
+              : "#007cff"
         }
       />
-      {estado === "rechazado" || estado === "vencida" ? (
+      {estado === "rechazado" || estado === "vencida" || estado === "error_procesamiento" ? (
         <path
           d="m107 86 20 20m0-20-20 20"
           stroke="white"
           strokeWidth="6"
           strokeLinecap="round"
+        />
+      ) : estado === "procesando" ? (
+        <path
+          d="M117 82v14l10 6"
+          stroke="white"
+          strokeWidth="6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
         />
       ) : (
         <path

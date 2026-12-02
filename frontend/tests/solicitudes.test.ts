@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { invalidarCacheLecturas, solicitar, solicitarConCache } from '../src/services/solicitudes';
+import { invalidarCacheLecturas, leerCacheJsonMeta, solicitar, solicitarConCache } from '../src/services/solicitudes';
 
 function diferida<T>() { let resolver!: (v:T)=>void; let rechazar!: (e:Error)=>void; const promesa=new Promise<T>((r,j)=>{resolver=r;rechazar=j;}); return {promesa,resolver,rechazar}; }
 
@@ -56,4 +56,32 @@ test('invalidarCacheLecturas descarta lecturas en curso tras logout o cambio de 
   const r2 = await solicitarConCache('/api/catalogos/demo', {}, 60_000);
   assert.equal(llamadas, 2);
   assert.deepEqual(await r2.json(), { fresh: true });
+});
+
+test('solicitarConCache deduplica peticiones en curso incluso con AbortSignal y expone edad en caché', async (t) => {
+  invalidarCacheLecturas();
+  const d = diferida<Response>();
+  let llamadas = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    llamadas++;
+    return d.promesa;
+  });
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const p1 = solicitarConCache('/api/oficina/resumen', { signal: c1.signal }, 60_000, true);
+  const p2 = solicitarConCache('/api/oficina/resumen', { signal: c2.signal }, 60_000, true);
+  assert.equal(llamadas, 1);
+
+  // Cancelar un consumidor no aborta el otro ni dispara una nueva petición
+  c1.abort();
+  await assert.rejects(p1, /AbortError|cancelada/i);
+
+  d.resolver(Response.json({ kpis: { ventasHoy: 10 } }));
+  const r2 = await p2;
+  assert.deepEqual(await r2.json(), { kpis: { ventasHoy: 10 } });
+
+  const meta = leerCacheJsonMeta<{ kpis: { ventasHoy: number } }>('/api/oficina/resumen', {});
+  assert.ok(meta);
+  assert.equal(meta.datos.kpis.ventasHoy, 10);
+  assert.ok(meta.edadMs >= 0);
 });

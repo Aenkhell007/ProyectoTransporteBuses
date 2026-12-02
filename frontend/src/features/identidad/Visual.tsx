@@ -1,5 +1,5 @@
 import {IconoBiblioteca} from '../../components/ui/IconoBiblioteca';
-export type Simbolo = 'usuario'|'grupo'|'escudo'|'edificio'|'corona'|'oficina'|'volante'|'boleto'|'calendario'|'documento'|'ruta'|'guardar'|'editar'|'enviar'|'mas'|'camara'|'correo'|'check'|'info'|'bloqueo'|'buscar'|'volver'|'whatsapp';
+export type Simbolo = 'usuario'|'grupo'|'escudo'|'edificio'|'corona'|'oficina'|'volante'|'boleto'|'calendario'|'documento'|'ruta'|'guardar'|'editar'|'enviar'|'mas'|'camara'|'correo'|'check'|'info'|'bloqueo'|'buscar'|'volver';
 export function I({nombre, clase = 'size-5'}: {nombre: Simbolo; clase?: string}) {
   return <IconoBiblioteca nombre={nombre==='check'?'checkCirculo':nombre} className={clase}/>;
 }

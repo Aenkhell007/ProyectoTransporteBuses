@@ -35,14 +35,18 @@ export function validarArchivo(
     ? "image/png"
     : datos[0] === 255 && datos[1] === 216 && datos[2] === 255
       ? "image/jpeg"
-      : datos.subarray(0, 5).toString() === "%PDF-" &&
-          datos.subarray(-1024).includes(Buffer.from("%%EOF"))
-        ? "application/pdf"
-        : null;
+      : datos.length >= 12 &&
+          datos.subarray(0, 4).toString("ascii") === "RIFF" &&
+          datos.subarray(8, 12).toString("ascii") === "WEBP"
+        ? "image/webp"
+        : datos.subarray(0, 5).toString() === "%PDF-" &&
+            datos.subarray(-1024).includes(Buffer.from("%%EOF"))
+          ? "application/pdf"
+          : null;
   if (!detectado || detectado !== mime || !mimes.includes(mime))
     throw new ErrorPago(
       415,
-      "El contenido no corresponde a un JPG, PNG o PDF permitido.",
+      "El contenido no corresponde a una imagen (JPG, PNG, WebP) o PDF permitido.",
     );
   return detectado;
 }
@@ -63,7 +67,7 @@ export function cabecerasArchivoPago(
 ): Record<string, string> {
   const inline =
     solicitaInline &&
-    ["image/png", "image/jpeg", "application/pdf"].includes(mime);
+    ["image/png", "image/jpeg", "image/webp", "application/pdf"].includes(mime);
   const nombre = nombreSeguro(rutaPrivada.split("/").pop());
   if (!inline) {
     return {

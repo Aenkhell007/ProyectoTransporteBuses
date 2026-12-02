@@ -5,13 +5,17 @@ export async function fetchAdminResumenData(
   desde?: string,
   hasta?: string,
   signal?: AbortSignal,
+  revalidar = false,
 ): Promise<AdminResumenResponse> {
   const params = new URLSearchParams();
   if (desde) params.set("desde", desde);
   if (hasta) params.set("hasta", hasta);
   const query = params.size ? "?" + params : "";
 
-  const data = await http<AdminResumenResponse>("/admin/resumen" + query, { signal });
+  const data = await http<AdminResumenResponse>("/admin/resumen" + query, {
+    signal,
+    revalidar,
+  });
   if (
     !data?.kpis ||
     !Array.isArray(data.cooperativas) ||

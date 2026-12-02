@@ -71,6 +71,14 @@ test("HTTP: exige sesión, rechaza origen ajeno y responde 422 sin exponer detal
     const cuerpo = await respuesta.json();
     assert.equal(cuerpo.errores_campo[0].campo, "origen_ciudad_id");
     assert.equal(cuerpo.stack, undefined);
+
+    const terminalInvalido = await fetch(
+      base +
+        `/viajes?origen_ciudad_id=${randomUUID()}&destino_ciudad_id=${randomUUID()}&fecha=2028-02-29&cantidad=1&destino_terminal_id=invalido`,
+    );
+    assert.equal(terminalInvalido.status, 422);
+    const cuerpoTerminal = await terminalInvalido.json();
+    assert.equal(cuerpoTerminal.errores_campo[0].campo, "destino_terminal_id");
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((e) => (e ? reject(e) : resolve())),

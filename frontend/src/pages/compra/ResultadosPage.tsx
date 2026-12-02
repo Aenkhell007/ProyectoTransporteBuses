@@ -6,6 +6,7 @@ import type { ViajeResultado } from "../../types/compra/viajes";
 import { obtenerCiudades } from "../../features/compra/catalogoApi";
 import {
   criteriosAUrl,
+  criteriosInmediatosDesdeFormulario,
   formularioDesdeUrl,
   validarBusqueda,
 } from "../../features/compra/busqueda";
@@ -99,18 +100,26 @@ export function ResultadosPage() {
       .catch(() => setOpciones(SIN_OPCIONES));
   }, [cargarCiudades]);
 
+  const hoy = hoyEnEcuador();
   const validacion = useMemo(
     () =>
       ciudades
         ? validarBusqueda(
             formulario,
             new Set(ciudades.map((c) => c.id)),
-            hoyEnEcuador(),
+            hoy,
           )
         : null,
-    [ciudades, formulario],
+    [ciudades, formulario, hoy],
   );
-  const criterios = validacion?.criterios ?? null;
+  const criteriosInmediatos = useMemo(
+    () => criteriosInmediatosDesdeFormulario(formulario, hoy),
+    [formulario, hoy],
+  );
+  const criterios = validacion ? validacion.criterios : criteriosInmediatos;
+  const criteriosClave = criterios
+    ? `${criterios.origen}:${criterios.origenTerminal ?? ""}:${criterios.destino}:${criterios.destinoTerminal ?? ""}:${criterios.fecha}:${criterios.cantidad}`
+    : "";
 
   useEffect(() => {
     if (!criterios || errorFiltros) return;
@@ -131,7 +140,9 @@ export function ResultadosPage() {
         if (n === peticion.current)
           setLista({ estado: "error", mensaje: mensajeDeError(e) });
       });
-  }, [criterios, filtros, errorFiltros, recarga]);
+    // criteriostexto estable para evitar doble petición cuando llega /catalogos/ciudades
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [criteriosClave, filtros, errorFiltros, recarga]);
 
   const cargarMas = () => {
     if (
@@ -224,8 +235,13 @@ export function ResultadosPage() {
     ? `/?${criteriosAUrl(criterios)}#buscar`
     : `/?${new URLSearchParams(Object.entries(formulario).filter(([, v]) => v))}#buscar`;
 
-  const nombreCiudad = (id: string) =>
-    ciudades?.find((c) => c.id === id)?.nombre ?? "—";
+  const nombreUbicacion = (ciudadId: string, terminalId?: string) => {
+    const ciudad = ciudades?.find((c) => c.id === ciudadId);
+    if (!ciudad) return "—";
+    if (!terminalId) return ciudad.nombre;
+    const term = ciudad.terminales_detalle?.find((t) => t.id === terminalId);
+    return term ? `${ciudad.nombre} (${term.nombre})` : ciudad.nombre;
+  };
 
   const selectorOrden = (idControl: string) => (
     <div className="flex items-center gap-2">
@@ -281,9 +297,9 @@ export function ResultadosPage() {
                 </Link>
               </div>
               <p className="mt-3 flex flex-wrap items-center gap-2 text-lg font-bold text-[#08035b]">
-                {nombreCiudad(formulario.origen)}{" "}
+                {nombreUbicacion(formulario.origen, formulario.origenTerminal)}{" "}
                 <Icono nombre="flechaDerecha" className="h-4 w-4" />{" "}
-                {nombreCiudad(formulario.destino)}
+                {nombreUbicacion(formulario.destino, formulario.destinoTerminal)}
               </p>
               <p className="mt-1 flex items-center gap-2 text-sm text-slate-700">
                 <Icono nombre="calendario" className="h-4 w-4" />{" "}
@@ -547,13 +563,13 @@ export function ResultadosPage() {
                 <Icono nombre="soporte" className="h-5 w-5" /> ¿Necesitas ayuda?
               </h2>
               <p className="text-sm text-slate-600">
-                Contáctanos por WhatsApp o escríbenos.
+                Contáctanos por correo o envíanos un mensaje.
               </p>
               <Link
                 to="/#contacto"
-                className={`${botonSecundario} mt-3 border-green-700 text-green-800`}
+                className={`${botonSecundario} mt-3 border-blue-700 text-blue-800`}
               >
-                <Icono nombre="whatsapp" className="h-4 w-4" /> WhatsApp <Icono nombre="flechaDerecha" className="h-4 w-4" />
+                <Icono nombre="correo" className="h-4 w-4" /> Contáctanos <Icono nombre="flechaDerecha" className="h-4 w-4" />
               </Link>
             </section>
           </aside>

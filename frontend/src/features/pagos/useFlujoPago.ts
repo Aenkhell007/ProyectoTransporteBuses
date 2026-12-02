@@ -65,6 +65,8 @@ export function useFlujoPago() {
   const reservaEstado = estado.id === reservaId ? estado.datos?.reserva.estado : undefined;
   const compraEstado = estado.id === reservaId ? estado.datos?.compra?.estado : undefined;
   const docEstado = estado.id === reservaId ? estado.datos?.documento?.estado : undefined;
+  const procEstado = estado.id === reservaId ? estado.datos?.procesamientoComprobante?.estado : undefined;
+  const intentoEstado = estado.id === reservaId ? estado.datos?.intento?.estado : undefined;
   const detenidoPorEstado =
     [401, 403, 404, 422].includes(estado.status) ||
     reservaEstado === "VENCIDA" ||
@@ -72,6 +74,8 @@ export function useFlujoPago() {
     compraEstado === "CANCELADA" ||
     compraEstado === "REEMBOLSADA" ||
     (compraEstado === "CONFIRMADA" && docEstado === "LISTO");
+  const intervaloMs =
+    intentoEstado === "PENDIENTE" && procEstado === "PROCESANDO" ? 1500 : 15000;
 
   useEffect(() => {
     const abortar = new AbortController();
@@ -81,12 +85,12 @@ export function useFlujoPago() {
     }
     const reloj = setInterval(() => {
       if (document.visibilityState === "visible") void cargar(abortar.signal);
-    }, 15000);
+    }, intervaloMs);
     return () => {
       abortar.abort();
       clearInterval(reloj);
     };
-  }, [cargar, detenidoPorEstado]);
+  }, [cargar, detenidoPorEstado, intervaloMs]);
   const datos = estado.id === reservaId ? estado.datos : null;
   const cuentas =
     datos?.cuentas.map((c) => ({
@@ -126,6 +130,13 @@ export function useFlujoPago() {
     (datos.reserva.estado === "VENCIDA" ||
       (datos.reserva.estado === "PENDIENTE" &&
         Date.parse(datos.reserva.expires_at) <= Date.now()));
+  const proc = datos?.procesamientoComprobante ?? null;
+  const procesamientoActivo =
+    datos?.intento?.estado === "PENDIENTE" &&
+    !!proc &&
+    proc.intentoId === datos.intento.id &&
+    proc.estado !== "LISTO";
+
   const flujo = datos
     ? {
         estado:
@@ -139,13 +150,18 @@ export function useFlujoPago() {
                   ? ("rechazado" as const)
                   : datos.intento?.estado === "EN_REVISION"
                     ? ("revision" as const)
-                    : ("seleccion" as const),
+                    : procesamientoActivo && proc?.estado === "PROCESANDO"
+                      ? ("procesando" as const)
+                      : procesamientoActivo && proc?.estado === "ERROR"
+                        ? ("error_procesamiento" as const)
+                        : ("seleccion" as const),
         cuentaId: datos.intento?.cuentaId ?? null,
         documentoDisponible:
           datos.compra?.estado === "CONFIRMADA" &&
           datos.documento?.estado === "LISTO" &&
           !!datos.documento.archivoId,
         motivoRechazo: datos.comprobante?.motivo ?? "",
+        procesamiento: procesamientoActivo ? proc : null,
         comprobante: datos.comprobante
           ? {
               ...datos.comprobante,

@@ -15,7 +15,7 @@ button, input, select, textarea { font: inherit; }
 /* Fondo de las páginas públicas y del cliente; los paneles internos conservan su fondo. */
 .gc-shell--public {
   background-color: #d9ebf6;
-  background-image: url('/images/fondo-andino.png');
+  background-image: url('/images/fondo-andino.webp');
   background-position: center center;
   background-size: cover;
   background-repeat: no-repeat;

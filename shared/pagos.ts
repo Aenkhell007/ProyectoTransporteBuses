@@ -112,6 +112,18 @@ export interface DatosPago {
     nombre: string;
     version: number;
   } | null;
+  procesamientoComprobante?: {
+    intentoId: string;
+    estado: "PROCESANDO" | "LISTO" | "ERROR";
+    nombreOriginal: string;
+    mimeOriginal: string;
+    referencia: string | null;
+    error: string | null;
+    comprobanteId: string | null;
+    intentos: number;
+    puedeReintentar: boolean;
+    updatedAt: string;
+  } | null;
   compra: {
     id: string;
     codigo: string;

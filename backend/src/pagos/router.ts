@@ -1,4 +1,8 @@
-import { backendEntregaId, canalesEntrega, dispararEntregas } from "./entregaBoletos";
+import {
+  backendEntregaId,
+  canalesEntrega,
+  dispararEntregas,
+} from "./entregaBoletos";
 import { alcanceReserva } from '../oficina/consultas';
 import express, { Router } from "express";
 import type { Request, Response, NextFunction } from "express";
@@ -6,12 +10,21 @@ import type { PoolClient } from "pg";
 import { createHash, randomUUID } from "node:crypto";
 import { conSesion } from "../sesion";
 import { origenPermitido } from "../origen";
-import { guardarArchivo, borrarCreados, leerArchivo } from "./archivos";
+import {
+  guardarArchivo,
+  borrarCreados,
+  leerArchivo,
+  guardarArchivoTemporal,
+  leerArchivoTemporal,
+  borrarArchivoTemporal,
+} from "./archivos";
+import { encolarConversionComprobante } from "./convertirComprobanteWebp";
 import {
   ErrorPago,
   uuid,
   validarArchivo,
   referenciaValida,
+  nombreSeguro,
   cabecerasArchivoPago,
 } from "./validacion";
 import {
@@ -30,6 +43,7 @@ import { consultarLote } from "../lecturas";
 import { conservarDatosCompra, conEstadoReembolsos } from "./datos";
 import { enriquecerDatosPagoConVip } from "./desgloseVip";
 import { ErrorGoogleWallet, generarEnlaceWalletOficial } from "./googleWallet";
+import { urlPublicaBoleto } from "./qrUrl";
 
 export const pagosRouter = Router();
 function token(req: Request) {
@@ -196,8 +210,16 @@ pagosRouter.get("/reservas/:id/boleto/qr", async (req, res) => {
       datos.documento?.estado !== "LISTO"
     )
       throw new ErrorPago(409, "El boleto todavía no está disponible.");
+    const hostForwarded = String(req.headers["x-forwarded-host"] ?? "").split(",")[0].trim();
+    const protoForwarded = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0].trim();
+    const origenHint =
+      typeof req.headers.origin === "string"
+        ? req.headers.origin
+        : hostForwarded
+          ? `${protoForwarded === "https" ? "https" : "http"}://${hostForwarded}`
+          : undefined;
     res.type("image/png").send(
-      await QRCode.toBuffer(datos.documento.qrId, {
+      await QRCode.toBuffer(urlPublicaBoleto(datos.documento.qrId, origenHint), {
         width: 240,
         margin: 2,
         errorCorrectionLevel: "M",
@@ -227,11 +249,14 @@ pagosRouter.post("/reservas/:id/intentos-pago", async (req, res) => {
 pagosRouter.post(
   "/reservas/:id/comprobantes",
   express.raw({
-    type: ["image/jpeg", "image/png", "application/pdf"],
+    type: ["image/jpeg", "image/png", "image/webp", "application/pdf"],
     limit: "6mb",
   }),
   async (req, res) => {
     const creados: string[] = [];
+    let rutaTemporalNueva: string | null = null;
+    let rutaTemporalAnterior: string | null = null;
+    let txCompletada = false;
     try {
       const id = uuid(req.params.id),
         intentoId = uuid(req.query.intento_id);
@@ -251,29 +276,53 @@ pagosRouter.post(
           datos.politica.referenciaObligatoria,
         );
         const mime = String(req.headers["content-type"] ?? "").split(";")[0];
-        const limites = (await db.query('SELECT transporte.limites_editor() AS limites')).rows[0]?.limites;
-        const formatos: Record<string, string> = { JPG: 'image/jpeg', PNG: 'image/png', PDF: 'application/pdf' };
-        const mimesGlobales = (limites?.formatos ?? ['JPG','PNG','PDF']).map((f: string) => formatos[f]);
+        const limites = (await db.query("SELECT transporte.limites_editor() AS limites")).rows[0]?.limites;
+        const formatos: Record<string, string> = {
+          JPG: "image/jpeg",
+          PNG: "image/png",
+          PDF: "application/pdf",
+        };
+        const mimesGlobales = (limites?.formatos ?? ["JPG", "PNG", "PDF"]).map(
+          (f: string) => formatos[f],
+        );
+        const mimesPolitica = datos.politica.mimes.filter((m: string) =>
+          mimesGlobales.includes(m),
+        );
+        const mimesPermitidos =
+          mimesPolitica.includes("image/jpeg") || mimesPolitica.includes("image/png")
+            ? [...new Set([...mimesPolitica, "image/webp"])]
+            : mimesPolitica;
         validarArchivo(
           req.body,
           mime,
           Math.min(datos.politica.maxBytes, (limites?.maxArchivoMB ?? 5) * 1024 * 1024),
-          datos.politica.mimes.filter((m: string) => mimesGlobales.includes(m)),
+          mimesPermitidos,
         );
         const hash = createHash("sha256").update(req.body).digest("hex");
         const anterior = await db.query(
-          `SELECT c.id,c.referencia,a.sha256 FROM transporte.comprobantes c JOIN transporte.intentos_pago i ON i.id=c.intento_id
-        JOIN transporte.archivos a ON a.id=c.archivo_id WHERE i.id=$1 AND i.reserva_id=$2`,
+          `SELECT c.id,c.referencia,a.sha256,a.mime,cp.sha256_original
+           FROM transporte.comprobantes c
+           JOIN transporte.intentos_pago i ON i.id=c.intento_id
+           JOIN transporte.archivos a ON a.id=c.archivo_id
+           LEFT JOIN transporte.comprobante_procesamientos cp ON cp.intento_id=i.id
+           WHERE i.id=$1 AND i.reserva_id=$2`,
           [intentoId, id],
         );
         if (anterior.rows[0]) {
           const c = anterior.rows[0];
-          if (c.sha256 !== hash || (c.referencia ?? "") !== referencia)
+          const mismoArchivo =
+            c.sha256 === hash ||
+            (typeof c.sha256_original === "string" && c.sha256_original === hash);
+          if (!mismoArchivo || (c.referencia ?? "") !== referencia)
             throw new ErrorPago(
               409,
               "Ese intento ya tiene otro comprobante. Actualiza el seguimiento.",
             );
-          return { id: c.id };
+          return {
+            status: 201 as const,
+            encolar: false,
+            body: { id: c.id, estado: "LISTO" as const, mime: c.mime },
+          };
         }
         if (
           datos.intento?.id !== intentoId ||
@@ -291,24 +340,129 @@ pagosRouter.post(
         } catch {
           throw new ErrorPago(422, "Nombre de archivo no válido.");
         }
-        const archivoId = await guardarArchivo(
-          db,
-          id,
-          req.body,
-          nombre,
-          mime,
-          "COMPROBANTE",
-          creados,
-        );
-        const r = await db.query(
-          "SELECT transporte.registrar_comprobante($1,$2,$3) AS id",
-          [intentoId, archivoId, referencia],
-        );
-        return { id: r.rows[0].id };
+
+        if (mime === "application/pdf") {
+          const procPrevio = (
+            await db.query<{ estado: string; ruta_temporal: string | null }>(
+              "SELECT estado, ruta_temporal FROM transporte.comprobante_procesamientos WHERE intento_id=$1",
+              [intentoId],
+            )
+          ).rows[0];
+          if (procPrevio?.estado === "PROCESANDO") {
+            throw new ErrorPago(
+              409,
+              "Hay una imagen en conversión para este intento. Espera un momento.",
+            );
+          }
+          const archivoId = await guardarArchivo(
+            db,
+            id,
+            req.body,
+            nombre,
+            mime,
+            "COMPROBANTE",
+            creados,
+          );
+          const r = await db.query(
+            "SELECT transporte.registrar_comprobante($1,$2,$3) AS id",
+            [intentoId, archivoId, referencia],
+          );
+          if (procPrevio) {
+            await db.query(
+              "DELETE FROM transporte.comprobante_procesamientos WHERE intento_id=$1",
+              [intentoId],
+            );
+            rutaTemporalAnterior = procPrevio.ruta_temporal;
+          }
+          return {
+            status: 201 as const,
+            encolar: false,
+            body: { id: r.rows[0].id, estado: "LISTO" as const, mime },
+          };
+        }
+
+        const nombreLimpio = nombreSeguro(nombre);
+        rutaTemporalNueva = await guardarArchivoTemporal(intentoId, req.body);
+        const prep = (
+          await db.query<{
+            res: { yaEnCurso: boolean; rutaAnterior: string | null };
+          }>(
+            "SELECT transporte.preparar_procesamiento_comprobante($1,$2,$3,$4,$5,$6) AS res",
+            [intentoId, nombreLimpio, mime, hash, referencia, rutaTemporalNueva],
+          )
+        ).rows[0].res;
+        if (prep.yaEnCurso) {
+          await borrarArchivoTemporal(rutaTemporalNueva);
+          rutaTemporalNueva = null;
+        } else {
+          rutaTemporalAnterior = prep.rutaAnterior;
+        }
+        return {
+          status: 202 as const,
+          encolar: true,
+          body: {
+            estado: "PROCESANDO" as const,
+            intentoId,
+            nombreOriginal: nombreLimpio,
+            mimeOriginal: mime,
+          },
+        };
       });
-      res.status(201).json(resultado);
+      txCompletada = true;
+      if (rutaTemporalAnterior) {
+        await borrarArchivoTemporal(rutaTemporalAnterior);
+      }
+      if (resultado.encolar) {
+        encolarConversionComprobante(intentoId);
+      }
+      res.status(resultado.status).json(resultado.body);
     } catch (e) {
+      if (!txCompletada && rutaTemporalNueva) {
+        await borrarArchivoTemporal(rutaTemporalNueva);
+      }
       await limpiarTrasError(req, creados);
+      responderError(res, e);
+    }
+  },
+);
+pagosRouter.post(
+  "/reservas/:id/comprobantes/reintentar",
+  express.json({ limit: "4kb" }),
+  async (req, res) => {
+    try {
+      const id = uuid(req.params.id);
+      const intentoId = uuid(req.body?.intentoId ?? req.query.intento_id);
+      const r = await conSesion(token(req), async (db) => {
+        const resSql = (
+          await db.query<{
+            res: {
+              yaListo?: boolean;
+              yaEnCurso?: boolean;
+              comprobanteId?: string;
+              rutaTemporal?: string;
+            };
+          }>(
+            "SELECT transporte.reintentar_procesamiento_comprobante($1,$2) AS res",
+            [id, intentoId],
+          )
+        ).rows[0].res;
+        if (!resSql.yaListo && !resSql.yaEnCurso && resSql.rutaTemporal) {
+          await leerArchivoTemporal(resSql.rutaTemporal).catch(() => {
+            throw new ErrorPago(
+              409,
+              "El archivo original ya no está disponible. Adjunta el comprobante nuevamente.",
+            );
+          });
+        }
+        return resSql;
+      });
+      if (r.yaListo) {
+        res.json({ id: r.comprobanteId, estado: "LISTO" });
+        return;
+      }
+      encolarConversionComprobante(intentoId);
+      res.status(202).json({ estado: "PROCESANDO", intentoId });
+    } catch (e) {
       responderError(res, e);
     }
   },
@@ -377,7 +531,7 @@ pagosRouter.post("/pagos/comprobantes/:id/revision", async (req, res) => {
 pagosRouter.get('/reservas/:id/entrega-boleto',async(req,res)=>{
  try{const reserva=uuid(req.params.id);const estados=await conSesion(token(req),async db=>{
    const datos=await consultar(db,reserva);if(!datos.compra)throw new ErrorPago(409,'Primero confirma la compra.');
-   return (await db.query("SELECT canal,estado,error_codigo FROM transporte.notificaciones WHERE tipo='COMPRA_CONFIRMADA' AND payload->>'compraId'=$1 AND canal IN('EMAIL','WHATSAPP') ORDER BY canal",[datos.compra.id])).rows;
+   return (await db.query("SELECT canal,estado,error_codigo FROM transporte.notificaciones WHERE tipo='COMPRA_CONFIRMADA' AND payload->>'compraId'=$1 AND canal='EMAIL' ORDER BY canal",[datos.compra.id])).rows;
  });res.json({canales:canalesEntrega(),estados});}catch(e){responderError(res,e);}
 });
 export async function emitir(db: PoolClient, compraId: string, creados: string[]) {

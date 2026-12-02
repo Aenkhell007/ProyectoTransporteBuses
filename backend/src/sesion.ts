@@ -12,11 +12,14 @@ export async function conSesion<T>(
 ) {
   const cliente = await pool.connect();
   try {
-    await cliente.query("BEGIN");
-    await cliente.query(
-      "SELECT transporte.abrir_contexto($1::text, $2::text)",
-      [hashToken(token), randomUUID()],
-    );
+    // Envía BEGIN y abrir_contexto en pipeline para ahorrar un viaje de red por petición.
+    await Promise.all([
+      cliente.query("BEGIN"),
+      cliente.query("SELECT transporte.abrir_contexto($1::text, $2::text)", [
+        hashToken(token),
+        randomUUID(),
+      ]),
+    ]);
     const resultado = await trabajo(cliente);
     await cliente.query("COMMIT");
     return resultado;

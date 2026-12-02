@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import type { DatosPago } from "../../../shared/pagos";
 import { cargarLogoGranContinentalFallback } from "./desgloseVip";
 import type { MarcaBoleto } from "./marcaBoleto";
+import { urlPublicaBoleto } from "./qrUrl";
 
 export type MarcaRenderBoleto = MarcaBoleto & {
   logoBuffer?: Buffer | null;
@@ -33,7 +34,7 @@ export async function generarBoleto(
     throw new Error("Compra no emitible");
   }
 
-  const qr = await QRCode.toBuffer(datos.documento.qrId, {
+  const qr = await QRCode.toBuffer(urlPublicaBoleto(datos.documento.qrId), {
     width: 150,
     margin: 1,
     errorCorrectionLevel: "M",

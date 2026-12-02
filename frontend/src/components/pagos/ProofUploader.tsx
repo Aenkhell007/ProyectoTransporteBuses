@@ -72,7 +72,8 @@ export default function ProofUploader({ value, onChange, onValidando, politica }
     >
       <IconoBiblioteca nombre="subir" className="h-10 w-10 text-blue-700"/>
       <p className="font-semibold text-blue-950">Arrastra aquí tu comprobante</p>
-      <p id={`${id}-ayuda`} className="text-sm text-slate-600">Un archivo {politica?.mimes.map(m => m === "image/jpeg" ? "JPG" : m === "image/png" ? "PNG" : "PDF").join(", ") ?? "JPG, PNG o PDF"} · máximo {((politica?.maxBytes ?? 5242880) / 1048576).toLocaleString("es-EC")} MB</p>
+      <p id={`${id}-ayuda`} className="text-sm text-slate-600">Un archivo {politica?.mimes.map(m => m === "image/jpeg" ? "JPG" : m === "image/png" ? "PNG" : m === "image/webp" ? "WebP" : "PDF").join(", ") ?? "JPG, PNG, WebP o PDF"} · máximo {((politica?.maxBytes ?? 5242880) / 1048576).toLocaleString("es-EC")} MB</p>
+      <p className="text-xs text-slate-500">Las imágenes se optimizan automáticamente a WebP en segundo plano; los PDF conservan su formato original.</p>
       <input ref={input} id={id} type="file" accept={ACCEPT_COMPROBANTE}
         aria-label="Seleccionar comprobante" aria-describedby={`${id}-ayuda ${id}-error`}
         className="sr-only" tabIndex={-1}

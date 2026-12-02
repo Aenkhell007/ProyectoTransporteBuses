@@ -8,7 +8,7 @@ import {
   obtenerParroquiasPorCanton,
 } from '../../constants/parroquiasEcuador';
 import { Dialogo } from '../oficina/ui';
-import { guardarOperacion, type Frecuencia, type TerminalOperacion } from './api';
+import { guardarOperacion, type Frecuencia, type Grupo, type TerminalOperacion } from './api';
 import {
   useOperacion,
   Titulo,
@@ -78,12 +78,25 @@ const copiar = (v: Frecuencia): Formulario => {
   };
 };
 
+const PATRON_GRUPO_URBANO = /\b(urban[oa]?|rural|local|canton|parroqui)\b/i;
+
+function esGrupoUrbano(g?: Pick<Grupo, 'nombre' | 'ambito'>): boolean {
+  if (!g) return false;
+  if (g.ambito === 'URBANA' || g.ambito === 'RURAL') return true;
+  if (g.ambito === 'INTERPROVINCIAL') return PATRON_GRUPO_URBANO.test(g.nombre);
+  return PATRON_GRUPO_URBANO.test(g.nombre);
+}
+
 export default function FrecuenciasGestion() {
   const a = useOperacion(2, 'frecuencias');
   const d = a.datos;
   const [f, setF] = useState<Formulario>(() => nuevo());
   const [buscar, setBuscar] = useState('');
   const [guardandoFrec, setGuardandoFrec] = useState(false);
+
+  const [tipoFrecuencia, setTipoFrecuencia] = useState<'URBANA' | 'INTERPROVINCIAL'>('INTERPROVINCIAL');
+  const [modalTipoFrecuencia, setModalTipoFrecuencia] = useState(false);
+  const [ciudadUrbanaId, setCiudadUrbanaId] = useState('');
 
   const [modalParadero, setModalParadero] = useState(false);
   const [guardandoParadero, setGuardandoParadero] = useState(false);
@@ -103,11 +116,132 @@ export default function FrecuenciasGestion() {
     [d?.grupos],
   );
 
+  const grupoPorId = useMemo(
+    () => new Map((d?.grupos ?? []).map((g) => [g.id, g])),
+    [d?.grupos],
+  );
+
+  const ambitoCoop = (d?.cooperativa.ambito_operacion ?? 'INTERPROVINCIAL').toUpperCase();
+  const provinciaCoop = (d?.cooperativa.provincia ?? '').trim();
+
+  const flotaDetectada = useMemo(() => {
+    const busesActivos = (d?.buses ?? []).filter((b) => b.activo);
+    if (busesActivos.length > 0) {
+      let tieneUrbanos = false;
+      let tieneInterprovinciales = false;
+      for (const b of busesActivos) {
+        const urbano = Boolean(b.tiene_puertas) || esGrupoUrbano(grupoPorId.get(b.grupo_id));
+        if (urbano) tieneUrbanos = true;
+        else tieneInterprovinciales = true;
+      }
+      return {
+        tieneUrbanos,
+        tieneInterprovinciales,
+        tieneAmbosTipos: tieneUrbanos && tieneInterprovinciales,
+      };
+    }
+    const gruposActivos = (d?.grupos ?? []).filter((g) => g.activo);
+    const gruposConBuses = gruposActivos.filter((g) => (g.buses_activos ?? 1) > 0);
+    const referencia = gruposConBuses.length > 0 ? gruposConBuses : gruposActivos;
+    if (referencia.length > 0) {
+      const tieneUrbanos = referencia.some((g) => esGrupoUrbano(g));
+      const tieneInterprovinciales = referencia.some((g) => !esGrupoUrbano(g));
+      return {
+        tieneUrbanos,
+        tieneInterprovinciales,
+        tieneAmbosTipos: tieneUrbanos && tieneInterprovinciales,
+      };
+    }
+    const urbanoCoop = ambitoCoop === 'URBANA' || ambitoCoop === 'RURAL';
+    return {
+      tieneUrbanos: urbanoCoop,
+      tieneInterprovinciales: !urbanoCoop,
+      tieneAmbosTipos: false,
+    };
+  }, [d?.buses, d?.grupos, grupoPorId, ambitoCoop]);
+
+  const ciudadesUrbanas = useMemo(() => {
+    const map = new Map<string, { id: string; nombre: string; provincia: string }>();
+    for (const c of d?.cantonesProvincia ?? []) {
+      map.set(c.id, c);
+    }
+    for (const t of d?.terminales ?? []) {
+      if ((t.tipo_punto ?? 'TERMINAL') !== 'TERMINAL' && t.ciudad_id && !map.has(t.ciudad_id)) {
+        map.set(t.ciudad_id, { id: t.ciudad_id, nombre: t.ciudad, provincia: t.provincia ?? '' });
+      }
+    }
+    return [...map.values()].sort((x, y) => x.nombre.localeCompare(y.nombre, 'es'));
+  }, [d?.cantonesProvincia, d?.terminales]);
+
+  const esFrecuenciaUrbana = tipoFrecuencia === 'URBANA';
+  const esLocal = esFrecuenciaUrbana || ((ambitoCoop === 'URBANA' || ambitoCoop === 'RURAL') && Boolean(provinciaCoop));
+
+  function inferirTipoFrecuencia(freq?: Frecuencia): 'URBANA' | 'INTERPROVINCIAL' {
+    if (freq) {
+      if (freq.paradas.some((p) => (p.tipo_punto ?? 'TERMINAL') !== 'TERMINAL')) return 'URBANA';
+      if (freq.grupos.some((gid) => esGrupoUrbano(grupoPorId.get(gid)))) return 'URBANA';
+      return 'INTERPROVINCIAL';
+    }
+    return flotaDetectada.tieneUrbanos && !flotaDetectada.tieneInterprovinciales
+      ? 'URBANA'
+      : 'INTERPROVINCIAL';
+  }
+
+  function crearFormularioConTipo(tipo: 'URBANA' | 'INTERPROVINCIAL') {
+    setModalTipoFrecuencia(false);
+    setTipoFrecuencia(tipo);
+    const compatibles = (d?.grupos ?? [])
+      .filter((g) => g.activo && (tipo === 'URBANA' ? esGrupoUrbano(g) : !esGrupoUrbano(g)))
+      .map((g) => g.id);
+    setF(nuevo(compatibles.length ? compatibles : gruposActivosIds));
+    if (tipo === 'URBANA') {
+      const preferida =
+        ciudadesUrbanas.find((c) => c.id === ciudadUrbanaId)?.id ??
+        ciudadesUrbanas.find((c) => c.nombre.toLowerCase() === 'ambato')?.id ??
+        ciudadesUrbanas[0]?.id ??
+        '';
+      setCiudadUrbanaId(preferida);
+    }
+  }
+
+  function iniciarNuevaFrecuencia() {
+    if (flotaDetectada.tieneAmbosTipos) {
+      setModalTipoFrecuencia(true);
+      return;
+    }
+    crearFormularioConTipo(flotaDetectada.tieneUrbanos ? 'URBANA' : 'INTERPROVINCIAL');
+  }
+
+  function seleccionarFrecuenciaExistente(freq: Frecuencia) {
+    setF(copiar(freq));
+    const inferido = inferirTipoFrecuencia(freq);
+    setTipoFrecuencia(inferido);
+    if (inferido === 'URBANA') {
+      const termOrigen = d?.terminales.find((t) => t.id === freq.paradas[0]?.terminalId);
+      if (termOrigen?.ciudad_id) setCiudadUrbanaId(termOrigen.ciudad_id);
+    }
+  }
+
   useEffect(() => {
     if (!d) return;
     setF((v) => {
       const actual = d.frecuencias.find((x) => x.id === v.id) ?? (v.id ? undefined : d.frecuencias[0]);
-      if (actual) return copiar(actual);
+      if (actual) {
+        const inferido =
+          actual.paradas.some((p) => (p.tipo_punto ?? 'TERMINAL') !== 'TERMINAL') ||
+          actual.grupos.some((gid) => esGrupoUrbano(d.grupos.find((g) => g.id === gid)))
+            ? 'URBANA'
+            : 'INTERPROVINCIAL';
+        setTipoFrecuencia(inferido);
+        if (inferido === 'URBANA') {
+          const termOrigen = d.terminales.find((t) => t.id === actual.paradas[0]?.terminalId);
+          if (termOrigen?.ciudad_id) setCiudadUrbanaId(termOrigen.ciudad_id);
+        }
+        return copiar(actual);
+      }
+      const predeterminado =
+        flotaDetectada.tieneUrbanos && !flotaDetectada.tieneInterprovinciales ? 'URBANA' : 'INTERPROVINCIAL';
+      setTipoFrecuencia(predeterminado);
       if (!v.id && v.paradas.every((p) => !p.terminalId)) return nuevo(gruposActivosIds);
       return v;
     });
@@ -120,12 +254,16 @@ export default function FrecuenciasGestion() {
     }
   }, [d, f.id, f.grupos.length, gruposActivosIds]);
 
-  const ambitoCoop = (d?.cooperativa.ambito_operacion ?? 'INTERPROVINCIAL').toUpperCase();
-  const provinciaCoop = (d?.cooperativa.provincia ?? '').trim();
-  const esLocal = (ambitoCoop === 'URBANA' || ambitoCoop === 'RURAL') && Boolean(provinciaCoop);
+  useEffect(() => {
+    if (esFrecuenciaUrbana && !ciudadUrbanaId && ciudadesUrbanas.length > 0) {
+      const preferida =
+        ciudadesUrbanas.find((c) => c.nombre.toLowerCase() === 'ambato')?.id ?? ciudadesUrbanas[0].id;
+      setCiudadUrbanaId(preferida);
+    }
+  }, [esFrecuenciaUrbana, ciudadUrbanaId, ciudadesUrbanas]);
 
   const cantonesDisponibles = useMemo(() => {
-    if (d?.cantonesProvincia?.length) return d.cantonesProvincia;
+    if (ciudadesUrbanas.length) return ciudadesUrbanas;
     const map = new Map<string, { id: string; nombre: string; provincia: string }>();
     for (const t of d?.terminales ?? []) {
       if (t.ciudad_id && !map.has(t.ciudad_id)) {
@@ -133,7 +271,7 @@ export default function FrecuenciasGestion() {
       }
     }
     return [...map.values()].sort((x, y) => x.nombre.localeCompare(y.nombre, 'es'));
-  }, [d?.cantonesProvincia, d?.terminales]);
+  }, [ciudadesUrbanas, d?.terminales]);
 
   function parche(p: Partial<Formulario>) {
     setF((v) => ({ ...v, ...p }));
@@ -182,30 +320,42 @@ export default function FrecuenciasGestion() {
     [nuevoParadero.parroquia, cantonSeleccionado?.nombre],
   );
 
-  const opcionesTerminal = useMemo(
-    () =>
-      (d?.terminales ?? []).map((t) => {
-        const tipo = t.tipo_punto ?? 'TERMINAL';
-        const parroquia = t.sector?.trim() && t.sector.trim().toLowerCase() !== t.nombre.trim().toLowerCase() ? t.sector.trim() : '';
-        const detalle = [
-          parroquia ? `Parroquia ${parroquia}` : null,
-          etiquetaTipoPunto(tipo),
-          t.referencia?.trim() && t.referencia.trim().toLowerCase() !== parroquia.toLowerCase() ? t.referencia.trim() : null,
-          t.direccion,
-          `${t.ciudad}${t.provincia ? ` · ${t.provincia}` : ''}`,
-        ]
-          .filter(Boolean)
-          .join(' · ');
-        return {
-          valor: t.id,
-          etiqueta: esLocal
-            ? `${t.nombre}${parroquia ? ` · ${parroquia}` : ''} (${t.ciudad})`
-            : `${t.provincia ? `${t.provincia} (${t.ciudad})` : t.ciudad} · ${t.nombre}`,
-          subtitulo: detalle,
-        };
-      }),
-    [d?.terminales, esLocal],
-  );
+  const opcionesTerminal = useMemo(() => {
+    const idsSeleccionados = new Set(f.paradas.map((p) => p.terminalId).filter(Boolean));
+    const filtrados = (d?.terminales ?? []).filter((t) => {
+      if (f.id && idsSeleccionados.has(t.id)) return true;
+      const tipo = (t.tipo_punto ?? 'TERMINAL').toUpperCase();
+      if (esFrecuenciaUrbana) {
+        return tipo !== 'TERMINAL' && (!ciudadUrbanaId || t.ciudad_id === ciudadUrbanaId);
+      }
+      return tipo === 'TERMINAL' && !t.cooperativa_id;
+    });
+    return filtrados.map((t) => {
+      const tipo = t.tipo_punto ?? 'TERMINAL';
+      const parroquia =
+        t.sector?.trim() && t.sector.trim().toLowerCase() !== t.nombre.trim().toLowerCase()
+          ? t.sector.trim()
+          : '';
+      const detalle = [
+        parroquia ? `Parroquia ${parroquia}` : null,
+        etiquetaTipoPunto(tipo),
+        t.referencia?.trim() && t.referencia.trim().toLowerCase() !== parroquia.toLowerCase()
+          ? t.referencia.trim()
+          : null,
+        t.direccion,
+        `${t.ciudad}${t.provincia ? ` · ${t.provincia}` : ''}`,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      return {
+        valor: t.id,
+        etiqueta: esFrecuenciaUrbana
+          ? `${t.nombre}${parroquia ? ` · ${parroquia}` : ''} (${t.ciudad})`
+          : `${t.provincia ? `${t.provincia} (${t.ciudad})` : t.ciudad} · ${t.nombre}`,
+        subtitulo: detalle,
+      };
+    });
+  }, [d?.terminales, esFrecuenciaUrbana, ciudadUrbanaId, f.id, f.paradas]);
 
   const costoBaseNum = Number(f.costoBase);
   const baseValido = Number.isFinite(costoBaseNum) && costoBaseNum > 0;
@@ -282,7 +432,7 @@ export default function FrecuenciasGestion() {
   function abrirModalParadero() {
     setErrorParadero('');
     setNuevoParadero({
-      ciudadId: cantonesDisponibles[0]?.id ?? '',
+      ciudadId: (esFrecuenciaUrbana ? ciudadUrbanaId : '') || cantonesDisponibles[0]?.id || '',
       parroquia: '',
       lugar: '',
     });
@@ -331,9 +481,10 @@ export default function FrecuenciasGestion() {
     }
   }
 
-  const placeholderBusqueda = esLocal
-    ? `Busca paradero, barrio, parroquia o mercado en ${provinciaCoop}…`
-    : 'Busca provincia o cantón…';
+  const ciudadUrbanaNombre = ciudadesUrbanas.find((c) => c.id === ciudadUrbanaId)?.nombre ?? provinciaCoop;
+  const placeholderBusqueda = esFrecuenciaUrbana
+    ? `Busca paradero, barrio, parroquia o sector${ciudadUrbanaNombre ? ` en ${ciudadUrbanaNombre}` : ''}…`
+    : 'Busca provincia, cantón o terminal interprovincial…';
 
   const selectorTerminal = (i: number, placeholder = placeholderBusqueda) => (
     <ComboBusqueda
@@ -354,9 +505,9 @@ export default function FrecuenciasGestion() {
       <Titulo
         titulo="Gestión de frecuencias"
         descripcion={
-          esLocal
-            ? `Registra rutas ${ambitoCoop === 'URBANA' ? 'urbanas' : 'rurales'} dentro de ${provinciaCoop}, sus paraderos y tarifas.`
-            : 'Registra frecuencias autorizadas, sus paradas, grupos habilitados y tarifa base.'
+          esFrecuenciaUrbana
+            ? `Registra rutas urbanas${ciudadUrbanaNombre ? ` en ${ciudadUrbanaNombre}` : ''}, sus paraderos locales y tarifas.`
+            : 'Registra frecuencias autorizadas, sus paradas interprovinciales, grupos habilitados y tarifa base.'
         }
       >
         <SelectorAmbito a={a} />
@@ -365,11 +516,11 @@ export default function FrecuenciasGestion() {
 
       {d && (
         <>
-          {esLocal && (
+          {esFrecuenciaUrbana && (
             <Aviso tipo="info">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p>
-                  <strong>Georreferenciación provincial ({provinciaCoop}):</strong> las paradas, barrios, parroquias, mercados y terminales locales están filtrados exclusivamente a esta provincia ({d.terminales.length} puntos disponibles).
+                  <strong>Frecuencia Urbana{ciudadUrbanaNombre ? ` (${ciudadUrbanaNombre})` : ''}:</strong> Origen, Destino y paradas intermedias muestran exclusivamente paraderos, barrios, parroquias y sectores urbanos ({opcionesTerminal.length} disponibles).
                 </p>
                 {d.permisos.operacion && (
                   <button type="button" className={boton} onClick={abrirModalParadero}>
@@ -389,13 +540,13 @@ export default function FrecuenciasGestion() {
               </Link>
             </nav>
             <div className="mb-2 flex flex-wrap gap-2">
-              {!esLocal && d.permisos.operacion && (
+              {(esFrecuenciaUrbana || esLocal) && d.permisos.operacion && (
                 <button type="button" className={boton} onClick={abrirModalParadero}>
                   <Icono nombre="ubicacion" className="size-4" />
-                  + Nuevo punto local
+                  + Nuevo paradero urbano
                 </button>
               )}
-              <button type="button" className={primario} onClick={() => setF(nuevo(gruposActivosIds))}>
+              <button type="button" className={primario} onClick={iniciarNuevaFrecuencia}>
                 <Icono nombre="mas" />
                 Nueva frecuencia
               </button>
@@ -421,7 +572,8 @@ export default function FrecuenciasGestion() {
                 value={f.id ?? ''}
                 onChange={(e) => {
                   const v = d.frecuencias.find((x) => x.id === e.target.value);
-                  setF(v ? copiar(v) : nuevo(gruposActivosIds));
+                  if (v) seleccionarFrecuenciaExistente(v);
+                  else iniciarNuevaFrecuencia();
                 }}
               >
                 <option value="">Nueva frecuencia</option>
@@ -449,9 +601,12 @@ export default function FrecuenciasGestion() {
                   onChange={(e) => parche({ codigo: e.target.value })}
                 />
                 <strong className="text-base">
-                  {(esLocal ? termOrigObj?.nombre : termOrigObj?.ciudad) ?? 'Origen'} →{' '}
-                  {(esLocal ? termDestObj?.nombre : termDestObj?.ciudad) ?? 'Destino'}
+                  {(esFrecuenciaUrbana ? termOrigObj?.nombre : termOrigObj?.ciudad) ?? 'Origen'} →{' '}
+                  {(esFrecuenciaUrbana ? termDestObj?.nombre : termDestObj?.ciudad) ?? 'Destino'}
                 </strong>
+                <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-xs font-semibold text-blue-900">
+                  {esFrecuenciaUrbana ? `Frecuencia Urbana${ciudadUrbanaNombre ? ` · ${ciudadUrbanaNombre}` : ''}` : 'Frecuencia Interprovincial'}
+                </span>
                 <span className="ml-auto">
                   <Estado valor={f.activa ? 'Activa' : 'Inactiva'} />
                 </span>
@@ -460,11 +615,37 @@ export default function FrecuenciasGestion() {
               <div className="grid items-stretch gap-3 lg:grid-cols-[3fr_2fr]">
                 <Caja titulo="Datos de la frecuencia" icono="documento">
                   <div className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
-                    <Campo nombre={esLocal ? `Paradero / punto de origen (${provinciaCoop})` : 'Origen'}>
-                      {selectorTerminal(0, esLocal ? `Paradero o sector de origen en ${provinciaCoop}…` : 'Provincia (Cantón) de origen…')}
+                    {esFrecuenciaUrbana && (
+                      <div className="sm:col-span-2">
+                        <Campo nombre="Ciudad urbana (paraderos locales)">
+                          <select
+                            className={campo}
+                            disabled={f.usada}
+                            value={ciudadUrbanaId}
+                            onChange={(e) => {
+                              const nextCiudad = e.target.value;
+                              setCiudadUrbanaId(nextCiudad);
+                              if (!f.id) {
+                                parche({
+                                  paradas: f.paradas.map((p) => ({ ...p, terminalId: '' })),
+                                });
+                              }
+                            }}
+                          >
+                            {ciudadesUrbanas.map((ci) => (
+                              <option key={ci.id} value={ci.id}>
+                                {ci.nombre} ({ci.provincia})
+                              </option>
+                            ))}
+                          </select>
+                        </Campo>
+                      </div>
+                    )}
+                    <Campo nombre={esFrecuenciaUrbana ? `Paradero de origen${ciudadUrbanaNombre ? ` (${ciudadUrbanaNombre})` : ''}` : 'Terminal de origen'}>
+                      {selectorTerminal(0, esFrecuenciaUrbana ? `Paradero urbano de origen…` : 'Busca terminal o provincia de origen…')}
                     </Campo>
-                    <Campo nombre={esLocal ? `Paradero / punto de destino (${provinciaCoop})` : 'Destino'}>
-                      {selectorTerminal(ultima, esLocal ? `Paradero o sector de destino en ${provinciaCoop}…` : 'Provincia (Cantón) de destino…')}
+                    <Campo nombre={esFrecuenciaUrbana ? `Paradero de destino${ciudadUrbanaNombre ? ` (${ciudadUrbanaNombre})` : ''}` : 'Terminal de destino'}>
+                      {selectorTerminal(ultima, esFrecuenciaUrbana ? `Paradero urbano de destino…` : 'Busca terminal o provincia de destino…')}
                     </Campo>
                     <Campo nombre="Hora de salida">
                       <div className="relative">
@@ -626,7 +807,7 @@ export default function FrecuenciasGestion() {
               </div>
 
               <Caja
-                titulo={esLocal ? 'Paraderos y puntos intermedios autorizados' : 'Paradas intermedias autorizadas'}
+                titulo={esFrecuenciaUrbana ? 'Paraderos y puntos intermedios urbanos' : 'Paradas intermedias autorizadas'}
                 icono="ubicacion"
                 accion={
                   <button
@@ -651,7 +832,7 @@ export default function FrecuenciasGestion() {
                 <div className="mb-4 flex items-center overflow-x-auto px-2 py-3">
                   {f.paradas.map((p, i) => {
                     const term = d.terminales.find((t) => t.id === p.terminalId);
-                    const etiquetaNodo = term ? (esLocal ? term.nombre : term.ciudad) : esLocal ? 'Selecciona paradero' : 'Selecciona ciudad';
+                    const etiquetaNodo = term ? (esFrecuenciaUrbana ? term.nombre : term.ciudad) : esFrecuenciaUrbana ? 'Selecciona paradero' : 'Selecciona ciudad';
                     return (
                       <div key={i} className="relative min-w-28 flex-1 text-center text-xs">
                         <span className={'block ' + (i === 0 || i === ultima ? 'font-bold' : '')}>{etiquetaNodo}</span>
@@ -679,7 +860,7 @@ export default function FrecuenciasGestion() {
                       <tr>
                         {[
                           '#',
-                          esLocal ? 'Paradero / Sector / Referencia' : 'Provincia (Cantón) / Terminal',
+                          esFrecuenciaUrbana ? 'Paradero / Sector / Referencia' : 'Provincia (Cantón) / Terminal',
                           'Orden',
                           'Hora estimada',
                           'Acción',
@@ -774,7 +955,8 @@ export default function FrecuenciasGestion() {
                     type="button"
                     onClick={() => {
                       const v = d.frecuencias.find((x) => x.id === f.id);
-                      setF(v ? copiar(v) : nuevo(gruposActivosIds));
+                      if (v) seleccionarFrecuenciaExistente(v);
+                      else crearFormularioConTipo(tipoFrecuencia);
                     }}
                   >
                     Cancelar
@@ -792,7 +974,7 @@ export default function FrecuenciasGestion() {
 
       {modalParadero && d && (
         <Dialogo
-          titulo={esLocal ? `Nuevo paradero / punto en ${provinciaCoop}` : 'Registrar punto de referencia local'}
+          titulo={ciudadUrbanaNombre ? `Nuevo paradero / punto en ${ciudadUrbanaNombre}` : 'Registrar punto de referencia local'}
           textoCerrar="Cerrar"
           cerrar={() => !guardandoParadero && setModalParadero(false)}
         >
@@ -878,6 +1060,48 @@ export default function FrecuenciasGestion() {
               </button>
             </div>
           </form>
+        </Dialogo>
+      )}
+
+      {modalTipoFrecuencia && (
+        <Dialogo
+          titulo="¿Qué tipo de frecuencia deseas crear?"
+          textoCerrar="Cancelar"
+          cerrar={() => setModalTipoFrecuencia(false)}
+        >
+          <div className="space-y-4">
+            <p className="text-sm text-slate-700">
+              Tu cooperativa opera con buses urbanos e interprovinciales. Selecciona el tipo de frecuencia para cargar las terminales o paraderos correspondientes:
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => crearFormularioConTipo('URBANA')}
+                className="flex flex-col items-start gap-1.5 rounded-lg border-2 border-emerald-200 bg-emerald-50/70 p-4 text-left transition hover:border-emerald-500 hover:bg-emerald-50"
+              >
+                <span className="inline-flex items-center gap-2 text-base font-bold text-emerald-900">
+                  <Icono nombre="ubicacion" className="size-5" />
+                  Frecuencia Urbana
+                </span>
+                <span className="text-xs text-emerald-800">
+                  Carga exclusivamente paraderos, barrios, mercados y sectores locales de la ciudad seleccionada.
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => crearFormularioConTipo('INTERPROVINCIAL')}
+                className="flex flex-col items-start gap-1.5 rounded-lg border-2 border-blue-200 bg-blue-50/70 p-4 text-left transition hover:border-blue-600 hover:bg-blue-50"
+              >
+                <span className="inline-flex items-center gap-2 text-base font-bold text-[#1002b4]">
+                  <Icono nombre="bus" className="size-5" />
+                  Frecuencia Interprovincial
+                </span>
+                <span className="text-xs text-blue-900">
+                  Carga exclusivamente terminales terrestres interprovinciales de todo el país en Origen y Destino.
+                </span>
+              </button>
+            </div>
+          </div>
         </Dialogo>
       )}
     </section>

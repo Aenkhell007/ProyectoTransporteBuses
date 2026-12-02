@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { fotoTarjetaBus } from "../../features/compra/fotos";
 import { Icono } from "./Icono";
 
@@ -10,17 +11,29 @@ interface BusImagenProps {
 }
 
 export function BusImagen({ src, pisos, alt, className = "" }: BusImagenProps) {
-  src = src || (pisos ? fotoTarjetaBus(pisos) : null);
-  if (src) {
+  const [cargada, setCargada] = useState(false);
+  const [fallo, setFallo] = useState(false);
+  const imagen = src || (pisos ? fotoTarjetaBus(pisos) : null);
+
+  if (imagen && !fallo) {
     return (
-      <img
-        src={src}
-        alt={alt}
-        loading="lazy"
-        className={`object-cover ${className}`}
-      />
+      <div className={`relative overflow-hidden bg-slate-100 ${className}`}>
+        <img
+          src={imagen}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          fetchPriority="low"
+          onLoad={() => setCargada(true)}
+          onError={() => setFallo(true)}
+          className={`h-full w-full object-cover transition-opacity duration-200 ${
+            cargada ? "opacity-100" : "opacity-0"
+          }`}
+        />
+      </div>
     );
   }
+
   return (
     <div
       role="img"

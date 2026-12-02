@@ -10,7 +10,7 @@ export function PresentacionAuth({ recuperacion = false, registro = false, child
     <section className={`mx-auto my-2 w-[calc(100%-24px)] overflow-hidden rounded-xl bg-white p-0 shadow-sm sm:my-3 sm:w-[calc(100%-36px)] sm:p-3.5 ${registro ? "max-w-[1120px]" : "max-w-[1040px]"}`}>
       <div className="grid overflow-hidden rounded-lg border border-indigo-100 lg:grid-cols-2">
         <div className={`${registro ? "hidden lg:block" : "h-44 sm:h-52"} relative overflow-hidden lg:h-auto lg:min-h-[clamp(420px,calc(100dvh-245px),540px)]`}>
-          <img src="/images/registro-bus-andino.png" alt="Bus de Gran Continental en un paisaje andino" className="absolute inset-0 h-full w-full object-cover object-[center_65%] lg:object-[center_72%]" fetchPriority="high" />
+          <img src="/images/registro-bus-andino.webp" alt="Bus de Gran Continental en un paisaje andino" className="absolute inset-0 h-full w-full object-cover object-[center_65%] lg:object-[center_72%]" fetchPriority="high" />
           <div className="relative hidden px-6 py-6 text-[#080658] lg:block xl:px-8 xl:py-8">
             <h2 className="text-[clamp(1.75rem,2.6vw,2.75rem)] font-extrabold leading-[1.06] tracking-tight">{registro ? <>Crea tu cuenta<br />y viaja con<br />nosotros</> : recuperacion ? <>Vuelve a viajar<br />con nosotros</> : <>Tu próximo viaje<br />comienza aquí</>}</h2>
             {registro ? <p className="mt-3 flex items-center gap-2.5 text-sm font-medium xl:text-base"><Icono nombre="persona" className="h-5 w-5 shrink-0 text-green-700" />Guarda tus datos y consulta tus viajes.</p> : <ul className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs font-medium lg:divide-x lg:divide-blue-950/20 xl:text-sm">

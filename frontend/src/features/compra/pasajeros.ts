@@ -116,7 +116,7 @@ export function validarFicha(
 
   if (esComprador || f.telefono.trim()) {
     if (!f.telefono.trim())
-      e.telefono = "Escribe un teléfono o WhatsApp de contacto.";
+      e.telefono = "Escribe un teléfono de contacto.";
     else if (!esTelefonoValido(f.telefono))
       e.telefono = "Escribe un teléfono válido, por ejemplo +593991234567.";
   }

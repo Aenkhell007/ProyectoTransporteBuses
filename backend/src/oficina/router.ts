@@ -13,7 +13,7 @@ import { Router } from "express";
 import type { Request, Response, NextFunction } from "express";
 import { consultarLote } from "../lecturas";
 import { sesionOficina, ErrorOficina, fechaConsulta } from "./acceso";
-import { accesoOficina, listarReservas, sqlListarReservas, alcanceReserva } from "./consultas";
+import { accesoOficina, sqlTieneAccesoOficina, sqlListarReservas, alcanceReserva } from "./consultas";
 import { origenPermitido } from "../origen";
 
 export const oficinaRouter = Router();
@@ -53,9 +53,9 @@ oficinaRouter.get("/oficina/resumen", async (req, res, next) => {
     );
     res.json(
       await sesionOficina(req, async (db) => {
-        await accesoOficina(db);
         const consultaReservas = sqlListarReservas({ limite: 200 });
-        const [reservas, salidas] = await consultarLote(db, [
+        const [acceso, reservas, salidas] = await consultarLote(db, [
+          sqlTieneAccesoOficina(),
           consultaReservas,
           {
             sql: `SELECT v.id,b.unidad,v.salida,
@@ -69,6 +69,8 @@ oficinaRouter.get("/oficina/resumen", async (req, res, next) => {
             valores: [fecha],
           },
         ]);
+        if (!acceso[0]?.permitido)
+          throw new ErrorOficina(403, "No tienes un ámbito de oficina autorizado.");
         const hoy = reservas.filter(
           (r) =>
             r.confirmado_at &&
@@ -119,9 +121,15 @@ oficinaRouter.get("/oficina/resumen", async (req, res, next) => {
 oficinaRouter.get("/oficina/reservas", async (req, res, next) => {
   try {
     res.json(
-      await sesionOficina(req, async (db) => ({
-        reservas: await listarReservas(db),
-      })),
+      await sesionOficina(req, async (db) => {
+        const [acceso, reservas] = await consultarLote(db, [
+          sqlTieneAccesoOficina(),
+          sqlListarReservas(),
+        ]);
+        if (!acceso[0]?.permitido)
+          throw new ErrorOficina(403, "No tienes un ámbito de oficina autorizado.");
+        return { reservas };
+      }),
     );
   } catch (e) {
     next(e);
@@ -172,12 +180,19 @@ export function identificador(v: unknown): string {
 oficinaRouter.get("/oficina/comprobantes", async (req, res, next) => {
   try {
     res.json(
-      await sesionOficina(req, async (db) => ({
-        comprobantes: await listarReservas(db, true, {
-          soloComprobantes: true,
-          limite: 200,
-        }),
-      })),
+      await sesionOficina(req, async (db) => {
+        const [acceso, comprobantes] = await consultarLote(db, [
+          sqlTieneAccesoOficina(),
+          sqlListarReservas({
+            historial: true,
+            soloComprobantes: true,
+            limite: 200,
+          }),
+        ]);
+        if (!acceso[0]?.permitido)
+          throw new ErrorOficina(403, "No tienes un ámbito de oficina autorizado.");
+        return { comprobantes };
+      }),
     );
   } catch (e) {
     next(e);
@@ -188,9 +203,13 @@ oficinaRouter.get("/oficina/comprobantes/:id", async (req, res, next) => {
     res.json(
       await sesionOficina(req, async (db) => {
         const compId = identificador(req.params.id);
-        const fila = (
-          await listarReservas(db, true, { comprobanteId: compId, limite: 1 })
-        )[0];
+        const [acceso, filas] = await consultarLote(db, [
+          sqlTieneAccesoOficina(),
+          sqlListarReservas({ historial: true, comprobanteId: compId, limite: 1 }),
+        ]);
+        if (!acceso[0]?.permitido)
+          throw new ErrorOficina(403, "No tienes un ámbito de oficina autorizado.");
+        const fila = filas[0];
         if (!fila) throw new ErrorOficina(404, "Comprobante no disponible.");
         const d = (
           await db.query(

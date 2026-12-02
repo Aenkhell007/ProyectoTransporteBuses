@@ -1,4 +1,5 @@
 import {iniciarEntregas} from './pagos/entregaBoletos';
+import { iniciarProcesamientoComprobantes } from './pagos/convertirComprobanteWebp';
 import {reembolsosClienteRouter} from './pagos/reembolsosCliente';
 import {operacionRouter} from './operacion/router';
 import { identidadRouter } from './identidad/router';
@@ -64,8 +65,8 @@ app.use((error:unknown,_req:express.Request,res:express.Response,_next:express.N
   res.status(status===413?413:status===400?400:500).json({error:status===413?"Solicitud demasiado grande.":status===400?"JSON no válido.":"No se pudo procesar la solicitud."});
 });
 
-// Mantenimiento periódico: vence reservas pendientes (respetando comprobantes en revisión) y purga sesiones/tokens antiguos.
-const MANTENIMIENTO_MS = Math.max(60_000, Number(process.env.MANTENIMIENTO_MS ?? 5 * 60_000) || 5 * 60_000);
+// Mantenimiento periódico: vence reservas pendientes (respetando comprobantes en revisión), actualiza vigencia de viajes y purga sesiones/tokens antiguos.
+const MANTENIMIENTO_MS = Math.max(60_000, Number(process.env.MANTENIMIENTO_MS ?? 2 * 60_000) || 2 * 60_000);
 let mantenimiento: NodeJS.Timeout | undefined;
 async function mantener() {
   try { await pool.query("SELECT transporte.mantener_expiraciones_y_sesiones()"); }
@@ -78,9 +79,10 @@ const server=app.listen(port,process.env.HOST ?? "127.0.0.1",()=>{
   void pool.query("SELECT 1").catch(()=>console.error("No se pudo preparar la conexión inicial a la base de datos."));
   iniciarBienvenidas();
   iniciarEntregas();
+  iniciarProcesamientoComprobantes();
   mantenimiento = setInterval(()=>void mantener(), MANTENIMIENTO_MS);
   mantenimiento.unref();
-  setTimeout(()=>void mantener(), 15_000).unref();
+  setTimeout(()=>void mantener(), 2_000).unref();
 });
 server.on("error",()=>{console.error("No se pudo abrir el puerto del backend. Comprueba si ya está en uso.");process.exitCode=1;void pool.end();});
 

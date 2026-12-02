@@ -1,7 +1,12 @@
-import { useId } from "react";
+import { useId, useMemo } from "react";
 import type { ReactNode, Ref } from "react";
 import type { Ciudad } from "../../types/compra/catalogo";
-import { LIMITE_PASAJEROS } from "../../features/compra/busqueda";
+import {
+  codificarSeleccionUbicacion,
+  construirOpcionesUbicacion,
+  decodificarSeleccionUbicacion,
+  LIMITE_PASAJEROS,
+} from "../../features/compra/busqueda";
 import type {
   ErroresBusqueda,
   FormularioBusqueda,
@@ -54,11 +59,19 @@ export function TripSearch({
   const cambiar = (campo: keyof FormularioBusqueda, valor: string) =>
     onCambiar({ ...valores, [campo]: valor });
 
-  const opcionesCombo = ciudades.map((c) => ({
-    valor: c.id,
-    etiqueta: `${c.nombre} (${c.provincia})`,
-    subtitulo: c.provincia,
-  }));
+  const opcionesCombo = useMemo(
+    () => construirOpcionesUbicacion(ciudades),
+    [ciudades],
+  );
+
+  const valorOrigen = codificarSeleccionUbicacion(
+    valores.origen,
+    valores.origenTerminal,
+  );
+  const valorDestino = codificarSeleccionUbicacion(
+    valores.destino,
+    valores.destinoTerminal,
+  );
 
   return (
     <form
@@ -82,13 +95,20 @@ export function TripSearch({
         >
           <ComboBusqueda
             id={`${id}-origen`}
-            value={valores.origen}
+            value={valorOrigen}
             disabled={sinCiudades}
             ariaInvalid={!!errores.origen}
             ariaDescribedBy={errores.origen ? `${id}-origen-error` : undefined}
-            onChange={(v) => cambiar("origen", v)}
+            onChange={(v) => {
+              const { ciudadId, terminalId } = decodificarSeleccionUbicacion(v);
+              onCambiar({
+                ...valores,
+                origen: ciudadId,
+                origenTerminal: terminalId,
+              });
+            }}
             opciones={opcionesCombo}
-            placeholder={sinCiudades ? textoCiudad : "Provincia o cantón de origen"}
+            placeholder={sinCiudades ? textoCiudad : "Ciudad o terminal de origen (ej. Quitumbe)"}
             className={`${control} pr-3 ${errores.origen ? "border-red-500" : "border-slate-300"}`}
           />
         </Campo>
@@ -102,6 +122,8 @@ export function TripSearch({
                 ...valores,
                 origen: valores.destino,
                 destino: valores.origen,
+                origenTerminal: valores.destinoTerminal ?? "",
+                destinoTerminal: valores.origenTerminal ?? "",
               })
             }
             aria-label="Intercambiar origen y destino"
@@ -128,15 +150,22 @@ export function TripSearch({
         >
           <ComboBusqueda
             id={`${id}-destino`}
-            value={valores.destino}
+            value={valorDestino}
             disabled={sinCiudades}
             ariaInvalid={!!errores.destino}
             ariaDescribedBy={
               errores.destino ? `${id}-destino-error` : undefined
             }
-            onChange={(v) => cambiar("destino", v)}
+            onChange={(v) => {
+              const { ciudadId, terminalId } = decodificarSeleccionUbicacion(v);
+              onCambiar({
+                ...valores,
+                destino: ciudadId,
+                destinoTerminal: terminalId,
+              });
+            }}
             opciones={opcionesCombo}
-            placeholder={sinCiudades ? textoCiudad : "Provincia o cantón de destino"}
+            placeholder={sinCiudades ? textoCiudad : "Ciudad o terminal de destino (ej. Quitumbe)"}
             className={`${control} pr-3 ${errores.destino ? "border-red-500" : "border-slate-300"}`}
           />
         </Campo>

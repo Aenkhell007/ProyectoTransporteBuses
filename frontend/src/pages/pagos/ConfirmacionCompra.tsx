@@ -15,12 +15,14 @@ const dinero = (centavos: number) => `$ ${(centavos / 100).toFixed(2)}`;
 export default function ConfirmacionCompra() {
   const { reservaId, flujo, compra, datos, cargando, error, status, recargar } =
     useFlujoPago();
-  const [entrega,setEntrega]=useState<{canales:{EMAIL:boolean;WHATSAPP:boolean};estados:{canal:string;estado:string;error_codigo:string|null}[]}|null>(null);
+  const [entrega,setEntrega]=useState<{canales:{EMAIL:boolean};estados:{canal:string;estado:string;error_codigo:string|null}[]}|null>(null);
   const entregaResuelta = Boolean(
     entrega &&
-      ((!entrega.canales.EMAIL && !entrega.canales.WHATSAPP) ||
+      (!entrega.canales.EMAIL ||
         (entrega.estados.length > 0 &&
-          entrega.estados.every((e) => !["PENDIENTE", "EN_PROCESO"].includes(e.estado)))),
+          entrega.estados
+            .filter((e) => e.canal === "EMAIL")
+            .every((e) => !["PENDIENTE", "EN_PROCESO"].includes(e.estado)))),
   );
   useEffect(()=>{
     let vivo=true;
@@ -70,7 +72,6 @@ export default function ConfirmacionCompra() {
     : /gran continental/i.test(compra.cooperativa)
       ? "/images/Logo G-C.png"
       : "";
-  const textoWhatsapp = `Mi viaje con ${compra.cooperativa}: ${compra.origen} - ${compra.destino}, ${compra.fecha}, salida ${compra.salida}. Asientos: ${compra.pasajeros.map((p) => p.asiento).join(", ")}.`;
 
   return (
     <section className="min-w-0 font-[Arial,Helvetica,sans-serif] text-[#08035b] [&>h1]:text-[27px] [&>h1]:font-bold [&>h1]:tracking-[-.8px] max-[601px]:[&>h1]:text-[22px] mx-auto my-4 w-[calc(100%-24px)] max-w-360 rounded-lg bg-white p-4 sm:my-6 sm:w-[calc(100%-36px)] sm:p-6 print:my-0 print:w-full print:max-w-[380px] print:p-2 print:shadow-none">
@@ -79,7 +80,7 @@ export default function ConfirmacionCompra() {
       </div>
       <h1 className="print:hidden">Confirmación de compra</h1>
       {!!datos.reembolsos?.cancelados.length&&<p className="my-3 rounded-md bg-amber-50 p-3 text-sm print:hidden">Documento actualizado con los pasajeros vigentes. Devolución en trámite: {dinero(datos.reembolsos.enTramiteCentavos)}. Abonado: {dinero(datos.reembolsos.ejecutadoCentavos)}. Los importes de compra conservan el pago original.</p>}
-      {entrega&&disponible&&<div className="my-3 rounded-md bg-blue-50 p-3 text-sm print:hidden"><p className="font-semibold">Entrega del boleto</p>{(['EMAIL','WHATSAPP'] as const).filter(canal=>canal==='EMAIL'||entrega.canales[canal]).map(canal=>{const estadoCanal=entrega.estados.find(e=>e.canal===canal)?.estado;return <p key={canal}>{canal==='EMAIL'?'Correo electrónico':'WhatsApp'}: {!entrega.canales[canal]?'servicio pendiente de configuración en el servidor':estadoCanal==='ENVIADA'?'enviado a tu correo registrado con el boleto PDF adjunto':estadoCanal==='FALLIDA'?'no se confirmó el envío automático; conserva el PDF descargado':estadoCanal==='EN_PROCESO'?'enviando boleto PDF a tu correo registrado…':'en cola para envío automático'}</p>;})}</div>}
+      {entrega&&disponible&&<div className="my-3 rounded-md bg-blue-50 p-3 text-sm print:hidden"><p className="font-semibold">Entrega del boleto</p>{(['EMAIL'] as const).map(canal=>{const estadoCanal=entrega.estados.find(e=>e.canal===canal)?.estado;return <p key={canal}>Correo electrónico: {!entrega.canales[canal]?'servicio pendiente de configuración en el servidor':estadoCanal==='ENVIADA'?'enviado a tu correo registrado con el boleto PDF adjunto':estadoCanal==='FALLIDA'?'no se confirmó el envío automático; conserva el PDF descargado':estadoCanal==='EN_PROCESO'?'enviando boleto PDF a tu correo registrado…':'en cola para envío automático'}</p>;})}</div>}
       {error && (
         <p role="alert" className="mt-2 rounded bg-amber-50 p-3">
           {error}
@@ -308,7 +309,7 @@ export default function ConfirmacionCompra() {
           </article>
 
           <nav
-            className="mt-2 grid grid-cols-3 gap-3 max-[601px]:grid-cols-1 max-[601px]:gap-[7px] print:hidden"
+            className="mt-2 grid grid-cols-3 items-start gap-3 max-[601px]:grid-cols-1 max-[601px]:gap-[7px] print:hidden"
             aria-label="Acciones del boleto"
           >
             <a
@@ -328,22 +329,8 @@ export default function ConfirmacionCompra() {
               <Icono nombre="descarga" />
               Descargar PDF
             </a>
-            <a
-              className="flex min-h-[43px] items-center justify-center gap-[10px] rounded-[5px] border px-3 py-[7px] text-center text-[16px] no-underline hover:brightness-95 focus-visible:outline-3 focus-visible:outline-[#167bff] focus-visible:outline-offset-3 max-[601px]:min-h-[41px] max-[601px]:text-[14px] border-[#00a14a] bg-white text-[#008c3b]"
-              href={`https://wa.me/?text=${encodeURIComponent(textoWhatsapp)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <Icono nombre="whatsapp" />
-              Compartir por WhatsApp
-              <span className="sr-only">
-                : abre un mensaje para que decidas si enviarlo
-              </span>
-            </a>
+            <BotonGoogleWallet reservaId={reservaId} className="rounded-[5px]" />
           </nav>
-          <div className="mt-3 print:hidden">
-            <BotonGoogleWallet reservaId={reservaId} />
-          </div>
           <p className="mt-2 flex items-center gap-[10px] rounded-[5px] bg-[#eaf5ff] px-[15px] py-[9px] text-[14px] [&_svg]:text-[#007cff] max-[601px]:p-2 max-[601px]:text-[12px] print:bg-transparent print:px-0 print:text-[11px]">
             <Icono nombre="info" />
             Presenta tu boleto y documento de identidad al abordar. Llega 30

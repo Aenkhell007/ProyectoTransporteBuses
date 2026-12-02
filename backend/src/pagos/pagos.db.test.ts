@@ -676,8 +676,23 @@ test(
             },
           );
         const carga = await subir();
-        assert.equal(carga.status, 201);
-        const cid = (await carga.json()).id;
+        assert.equal(carga.status, 202);
+        const resCarga = await carga.json();
+        assert.equal(resCarga.estado, "PROCESANDO");
+        let pagoActual: {
+          intento?: { estado: string };
+          comprobante?: { id: string; mime: string; nombre: string };
+        } | null = null;
+        for (let intento = 0; intento < 30; intento++) {
+          const rPago = await peticion(`/reservas/${rid}/pago`, cliente.token);
+          pagoActual = await rPago.json();
+          if (pagoActual?.comprobante?.id) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        assert.ok(pagoActual?.comprobante?.id, "El comprobante de imagen debe convertirse a WebP en segundo plano");
+        assert.equal(pagoActual.comprobante.mime, "image/webp");
+        assert.ok(pagoActual.comprobante.nombre.endsWith(".webp"));
+        const cid = pagoActual.comprobante.id;
         const reservaEnRevision=await (await peticion(`/reservas/${rid}/resumen`,cliente.token)).json();
         assert.equal(reservaEnRevision.asientos_editables,false);
         assert.equal((await peticion(`/reservas/${rid}/asientos`,cliente.token,{version:reservaEnRevision.edicion_asientos_version,asiento_ids:[asiento2]},"PUT")).status,409);

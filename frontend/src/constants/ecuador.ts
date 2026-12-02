@@ -56,7 +56,7 @@ export const TIPOS_PUNTO_REFERENCIA = [
   { codigo: 'MERCADO', etiqueta: 'Mercado / Plaza' },
   { codigo: 'SECTOR', etiqueta: 'Sector / Avenida' },
   { codigo: 'REFERENCIA', etiqueta: 'Punto de referencia' },
-  { codigo: 'TERMINAL', etiqueta: 'Terminal local' },
+  { codigo: 'TERMINAL', etiqueta: 'Terminal Interprovincial' },
 ] as const;
 
 export type TipoPuntoReferencia = (typeof TIPOS_PUNTO_REFERENCIA)[number]['codigo'];
