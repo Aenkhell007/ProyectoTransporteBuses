@@ -99,7 +99,7 @@ gitGraph
   merge release/1.0.0
 ```
 
-`release/1.0.0` y `v1.0.0` todavía no existen; el diagrama muestra cómo se publicará la primera versión.
+La etiqueta `v1.0.0` existe desde el 26/11/2026 y apunta a `51b81ac`, que está en `main`. La rama `release/1.0.0` no existe en `origin`; el diagrama muestra el camino de una versión con rama `release/*`. En `origin` hay una rama `release/1.1.0`.
 
 El número de la rama es el del issue en GitHub y la descripción va en minúsculas con guiones: `feature/46-seleccion-asientos`. Un número de issue por rama: el número 11 se usó en 8 ramas (`feature/11-metodo-pago`, `feature/11-edicion-asientos-pasajeros` y seis más) y desde ahora no se repite. Al 10/11/2026 (`develop` en `3c5121b`) hay 26 ramas `feature/` sin número de issue (por ejemplo `feature/admin-usuarios` y `feature/integracion-compra-real`); quedan como están y las nuevas llevan número.
 
@@ -183,13 +183,50 @@ Imágenes nuevas en WebP y con menos de 500 KB cada una.
 
 ## Control de cambios después de la versión 1.0.0
 
-Cuando `v1.0.0` esté en `main`, un cambio a una vista ya integrada necesita una solicitud de cambio (SCR) aprobada por el comité de cambios antes de escribir código. El PR cita el issue y el SCR.
+`v1.0.0` está en `main` desde el 26/11/2026. Desde esa versión, un cambio a algo ya integrado necesita una solicitud de cambio (SC) registrada en ACS antes de empezar el PR. El commit y el PR citan la SC (`SC-2026-0NN`).
+
+Los tipos de cambio son los de ITIL que usa ACS:
 
 | Tipo de cambio | Cuándo | Aprobación |
 |---|---|---|
-| Estándar | Bajo riesgo y ya previsto: texto, estilo, documentación | Revisión normal del PR |
-| Normal | Funcionalidad nueva o cambio de comportamiento | Comité de cambios (CCB) |
-| Corrección de defecto | Error en algo ya integrado | Revisión normal; `hotfix/*` si ya está en `main` |
+| Estándar | Bajo riesgo y ya previsto: texto, estilo, documentación | Comité de cambios, y revisión normal del PR |
+| Normal | Funcionalidad nueva o cambio de comportamiento | Comité de cambios (OCI emitida) antes de abrir el PR |
+| Emergencia | Falla en una versión publicada que hay que corregir sin esperar el ciclo normal | Rama `hotfix/*` desde `main`. <!-- PENDIENTE: quién aprueba una SC de Emergencia en ACS y en qué etapa --> |
+
+"Corrección de defecto" ya no se usa como tipo de cambio. La versión `v2.0.1` salió de la rama `hotfix/2.0.1` por el PR #214.
+
+### Cómo se registra una solicitud de cambio en ACS
+
+El control de cambios se registra en ACS ("Control de cambios ACS · Gran Continental"), no en Jira. Quien hace el cambio registra la SC y la cierra. La dirección del sitio cambia cuando se reinicia el túnel de Cloudflare que lo publica; el coordinador la entrega a quien la necesite.
+
+Campos del formulario de registro:
+
+1. Título.
+2. Módulo.
+3. Clasificación ITIL: Estándar, Normal o Emergencia.
+4. ICS principal: el código del elemento de configuración que cambia, por ejemplo `GCT-001-P-1-001`.
+5. Descripción.
+6. Motivo.
+7. Planificación técnica.
+
+Etapas de cada SC:
+
+1. Envío.
+2. Planificación.
+3. Aprobación del comité (OCI).
+4. Implementación: rama y commit.
+5. Revisión QA.
+6. Cierre.
+
+La bitácora de ACS solo se anexa y encadena los registros con hashes SHA-256. Una SC Estándar también pasa por el comité.
+
+En el repositorio, la rama de una SC sale de `main` actualizado, se crea antes del PR, vuelve a `main` por PR y no se borra. El commit termina con la SC, no con un issue:
+
+```text
+docs(contributing): alinear tipos de cambio con acs (SC-2026-033)
+```
+
+El título del PR usa el mismo formato. La descripción cita la SC, el ICS y el tipo de cambio. El PR de un cambio Normal se abre cuando el comité emite la OCI y no se fusiona antes.
 
 ## Base de datos compartida
 
@@ -205,22 +242,32 @@ Los valores de `DATABASE_URL`, `DIRECT_URL`, `BREVO_API_KEY` y el certificado se
 
 ## Versiones
 
-Versionado semántico `MAYOR.MENOR.PARCHE`. La primera parte del proyecto se publica como `1.0.0`.
+Versionado semántico `MAYOR.MENOR.PARCHE`. Etiquetas existentes en `main` al 02/12/2026 (`95648fd`):
+
+| Etiqueta | Fecha | Commit | Origen |
+|---|---|---|---|
+| `v1.0.0` | 26/11/2026 | `51b81ac` | Primera versión oficial |
+| `v2.0.0` | 27/11/2026 | `02027fd` | Merge del PR #212 |
+| `v2.0.1` | 27/11/2026 | `c35af3f` | Merge del PR #214 (`hotfix/2.0.1`) |
+| `v2.0.2` | 02/12/2026 | `95648fd` | PR #216 (hotfix) |
+
+Fecha de `v1.0.0`: la del objeto etiqueta; el commit al que apunta es del 10/11/2026. Las demás fechas son las de sus etiquetas.
+
+Procedimiento de una versión con rama `release/*`, con `X.Y.Z` como número de la versión:
 
 ```sh
-git switch develop && git pull
-git switch -c release/1.0.0
+git switch main && git pull origin main
+git switch -c release/X.Y.Z
 # actualizar "version" en los package.json y la fecha de README.md
-git commit -am "chore(release): 1.0.0"
-git push -u origin release/1.0.0
-# PR release/1.0.0 -> main. Después del merge:
-git switch main && git pull
-git tag -a v1.0.0 -m "Primera parte: compra, pagos, flota, identidad y operación"
-git push origin v1.0.0
-# PR release/1.0.0 -> develop para devolver los cambios de la release
+git commit -am "chore(release): X.Y.Z (SC-2026-0NN)"
+git push -u origin release/X.Y.Z
+# PR release/X.Y.Z -> main. Después del merge:
+git switch main && git pull origin main
+git tag -a vX.Y.Z -m "Descripción de la versión"
+git push origin vX.Y.Z
 ```
 
-Un hotfix sigue el mismo camino desde `main` con `hotfix/1.0.1`.
+Un hotfix sigue el mismo camino desde `main` con `hotfix/X.Y.Z`, por ejemplo `hotfix/2.0.1`.
 
 ## Protección de ramas
 
