@@ -183,6 +183,7 @@ async function detalleBus(db: PoolClient, c: string, id: string) {
   const fotos=fotosBus.map(r=>({id:r.id,url:urlImagen(r.id),nombre:'Fotografía del bus'}));
   const servicios=equipos.map(r=>r.equipamiento_id);
   return { id:b.id,version:b.version,unidad:b.unidad,placa:b.placa,chasis:b.chasis,carroceria:b.carroceria,correo:b.correo_contacto??'',grupoId:b.grupo_id,propietario:b.propietario??'',activo:b.activo,
+    conductorPrincipalId:b.conductor_principal_id??null,conductorSecundarioId:b.conductor_secundario_id??null,
     pisos:p?.pisos??1,filas:Math.max(1,...celdas.map(r=>r.fila)),celdas,servicios,fotos,planoEnUso:Boolean(p?.usado || p?.publicado) };
 }
 const MARCAS_CHASIS_BASE = ['Mercedes-Benz', 'Hino', 'Scania', 'Volvo', 'Yutong', 'Volkswagen'];
@@ -193,6 +194,7 @@ editorRouter.get('/buses', async(req,res,next)=>{
     const c=await cooperativa(db,'flota.admin',req.query.cooperativaId);
     const loteLectura=await consultarLote(db,[
       {sql:`SELECT b.id,b.unidad,b.placa,b.activo,b.chasis,b.carroceria,b.grupo_id,
+        b.conductor_principal_id,b.conductor_secundario_id,
         coalesce(gb.nombre,'') AS grupo_nombre,
         coalesce(lp.pisos,1)::int AS pisos,
         coalesce(lp.asientos_normal,0)::int AS asientos_normal,
@@ -231,7 +233,13 @@ editorRouter.get('/buses', async(req,res,next)=>{
       {sql:'SELECT id,nombre FROM transporte.grupos_bus WHERE cooperativa_id=$1 AND activo ORDER BY nombre',valores:[c]},
       {sql:'SELECT id,codigo,nombre FROM transporte.clases_asiento ORDER BY codigo',valores:[]},
       {sql:'SELECT id,nombre FROM transporte.equipamientos ORDER BY nombre',valores:[]},
-      {sql:'SELECT ambito_operacion,provincia FROM transporte.cooperativas WHERE id=$1',valores:[c]}
+      {sql:'SELECT ambito_operacion,provincia FROM transporte.cooperativas WHERE id=$1',valores:[c]},
+      {sql:`SELECT DISTINCT u.id,u.nombres,u.apellidos,u.email,u.telefono
+        FROM transporte.usuarios u
+        JOIN transporte.membresias m ON m.usuario_id=u.id
+        JOIN transporte.roles r ON r.id=m.rol_id
+        WHERE m.cooperativa_id=$1 AND m.activa AND u.activo AND r.codigo='PERSONAL_BUS'
+        ORDER BY u.nombres,u.apellidos`,valores:[c]}
     ]);
     let chasis = new Set<string>(MARCAS_CHASIS_BASE);
     let carrocerias = new Set<string>(MARCAS_CARROCERIA_BASE);
@@ -261,6 +269,7 @@ editorRouter.get('/buses', async(req,res,next)=>{
       clases: loteLectura[2],
       servicios: loteLectura[3],
       ambitoOperacion: (coopInfo?.ambito_operacion ?? 'INTERPROVINCIAL') as 'INTERPROVINCIAL' | 'URBANA' | 'RURAL',
+      conductores: loteLectura[5] ?? [],
       chasis: [...chasis].sort((a, b) => a.localeCompare(b, 'es')),
       carrocerias: [...carrocerias].sort((a, b) => a.localeCompare(b, 'es')),
     };
@@ -278,6 +287,9 @@ editorRouter.put('/buses',async(req,res,next)=>{
       if(d.id){const b=(await db.query('SELECT version FROM transporte.buses WHERE id=$1 AND cooperativa_id=$2 FOR UPDATE',[id,c])).rows[0];if(!b)throw new ErrorEditor(404,'Bus no disponible.');version(b.version,d.version);}
       // Serializa también altas concurrentes de la misma unidad.
       await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`${c}:flota`]);
+      const conductorPrincipalId = d.conductorPrincipalId ? uuid(d.conductorPrincipalId) : null;
+      const conductorSecundarioId = d.conductorSecundarioId ? uuid(d.conductorSecundarioId) : null;
+      const conductoresSolicitados = [...new Set([conductorPrincipalId, conductorSecundarioId].filter((x): x is string => Boolean(x)))];
       const [loteValidacion, fotosPreparadas] = await Promise.all([
         consultarLote(db, [
           { sql: 'SELECT 1 FROM transporte.grupos_bus WHERE id=$1 AND cooperativa_id=$2 AND activo', valores: [uuid(d.grupoId), c] },
@@ -289,12 +301,24 @@ editorRouter.put('/buses',async(req,res,next)=>{
             ? { sql: "SELECT 1 FROM transporte.viajes WHERE bus_id=$1 AND estado<>'CANCELADO' AND salida>now() LIMIT 1", valores: [id] }
             : { sql: 'SELECT NULL WHERE false', valores: [] },
           { sql: 'SELECT ambito_operacion FROM transporte.cooperativas WHERE id=$1', valores: [c] },
+          conductoresSolicitados.length
+            ? {
+                sql: `SELECT DISTINCT m.usuario_id id FROM transporte.membresias m
+                      JOIN transporte.roles r ON r.id=m.rol_id
+                      JOIN transporte.usuarios u ON u.id=m.usuario_id
+                      WHERE m.cooperativa_id=$1 AND m.usuario_id=ANY($2::uuid[]) AND m.activa AND u.activo AND r.codigo='PERSONAL_BUS'`,
+                valores: [c, conductoresSolicitados],
+              }
+            : { sql: 'SELECT NULL WHERE false', valores: [] },
         ]),
         Promise.all((req.body.fotos as any[]).map(f => prepararImagen(f, 'FOTO_BUS'))),
       ]);
       exigir(loteValidacion[0].length,'Grupo no disponible.');
       if(loteValidacion[1].length)throw new ErrorEditor(409,'La unidad ya existe.');
       if(loteValidacion[2].length)throw new ErrorEditor(409,'La placa ya está registrada en otra unidad.');
+      if(conductoresSolicitados.length && (loteValidacion[7]?.length ?? 0) !== conductoresSolicitados.length) {
+        throw new ErrorEditor(422, 'Uno de los conductores seleccionados no pertenece como personal activo a esta cooperativa.');
+      }
       const clases=new Set(loteValidacion[3].map((r:any)=>r.id));
       exigir(d.celdas.every((cel:any)=>cel.tipo!=='ASIENTO'||clases.has(cel.clase_id)),'Clase de asiento no disponible.');
       const equipos=new Set(loteValidacion[4].map((r:any)=>r.id));
@@ -312,9 +336,9 @@ editorRouter.put('/buses',async(req,res,next)=>{
           'Un bus urbano o rural puede tener como máximo 3 puertas en total (delantera + 2 puertas adicionales).',
         );
       }
-      const valores=[id,c,d.grupoId,d.unidad.trim(),d.placa.trim().toUpperCase(),d.chasis.trim(),d.carroceria.trim(),d.correo||null,d.propietario||null,d.activo];
-      if(d.id)await db.query('UPDATE transporte.buses SET grupo_id=$3,unidad=$4,placa=$5,chasis=$6,carroceria=$7,correo_contacto=$8,propietario=$9,activo=$10,version=version+1,updated_at=now() WHERE id=$1 AND cooperativa_id=$2',valores);
-      else await db.query('INSERT INTO transporte.buses(id,cooperativa_id,grupo_id,unidad,placa,chasis,carroceria,correo_contacto,propietario,activo) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',valores);
+      const valores=[id,c,d.grupoId,d.unidad.trim(),d.placa.trim().toUpperCase(),d.chasis.trim(),d.carroceria.trim(),d.correo||null,d.propietario||null,d.activo,conductorPrincipalId,conductorSecundarioId];
+      if(d.id)await db.query('UPDATE transporte.buses SET grupo_id=$3,unidad=$4,placa=$5,chasis=$6,carroceria=$7,correo_contacto=$8,propietario=$9,activo=$10,conductor_principal_id=$11,conductor_secundario_id=$12,version=version+1,updated_at=now() WHERE id=$1 AND cooperativa_id=$2',valores);
+      else await db.query('INSERT INTO transporte.buses(id,cooperativa_id,grupo_id,unidad,placa,chasis,carroceria,correo_contacto,propietario,activo,conductor_principal_id,conductor_secundario_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',valores);
       const actual=d.id?await detalleBus(db,c,id):null;
       const normalizar=(celdas:any[])=>celdas.map(({piso,fila,columna,tipo,codigo,clase_id})=>({piso,fila,columna,tipo,codigo,clase_id})).sort((a,b)=>a.piso-b.piso||a.fila-b.fila||a.columna-b.columna);
       const cambio=!actual||actual.pisos!==d.pisos||JSON.stringify(normalizar(actual.celdas))!==JSON.stringify(normalizar(d.celdas));

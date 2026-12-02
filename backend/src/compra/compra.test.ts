@@ -4,6 +4,7 @@ import express from "express";
 import cookieParser from "cookie-parser";
 import { randomUUID } from "node:crypto";
 import { compraRouter, entero, fecha, id, validarPasajeros } from "./router";
+import { crearCacheConInvalidacion } from "./cacheCatalogos";
 
 test("consulta: rechaza UUID, enteros y fechas inválidos", () => {
   assert.equal(id(randomUUID()).length, 36);
@@ -66,7 +67,7 @@ test("HTTP: exige sesión, rechaza origen ajeno y responde 422 sin exponer detal
       ).status,
       403,
     );
-    const respuesta = await fetch(base + "/viajes?cantidad=1");
+    const respuesta = await fetch(base + "/viajes?origen_ciudad_id=invalido&cantidad=1");
     assert.equal(respuesta.status, 422);
     const cuerpo = await respuesta.json();
     assert.equal(cuerpo.errores_campo[0].campo, "origen_ciudad_id");
@@ -79,9 +80,53 @@ test("HTTP: exige sesión, rechaza origen ajeno y responde 422 sin exponer detal
     assert.equal(terminalInvalido.status, 422);
     const cuerpoTerminal = await terminalInvalido.json();
     assert.equal(cuerpoTerminal.errores_campo[0].campo, "destino_terminal_id");
+
+    const rutasOrigenInvalido = await fetch(base + "/rutas?modalidad=INTRAPROVINCIAL&origen_ciudad_id=no-uuid");
+    assert.equal(rutasOrigenInvalido.status, 422);
+    const cuerpoRuta = await rutasOrigenInvalido.json();
+    assert.equal(cuerpoRuta.errores_campo[0].campo, "origen_ciudad_id");
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((e) => (e ? reject(e) : resolve())),
     );
   }
+});
+
+test("cacheCatalogos: invalidación durante consulta en vuelo no persiste datos obsoletos", async () => {
+  let llamada = 0;
+  let resolverPrimera!: (v: string) => void;
+  const primera = new Promise<string>((resolve) => {
+    resolverPrimera = resolve;
+  });
+
+  const cache = crearCacheConInvalidacion<string>(60_000, () => {
+    llamada += 1;
+    if (llamada === 1) return primera;
+    return Promise.resolve(`v${llamada}`);
+  });
+
+  // Consulta 1 inicia antes de invalidar; luego ocurre una mutación e invalidar().
+  const pObsoleta = cache.obtener();
+  cache.invalidar();
+  resolverPrimera("v1-obsoleto");
+
+  assert.equal(await pObsoleta, "v1-obsoleto");
+  // La primera lectura posterior a invalidar() debe consultar de nuevo (v2), no devolver v1-obsoleto.
+  assert.equal(await cache.obtener(), "v2");
+  // Llamadas concurrentes dentro del TTL reutilizan v2 sin disparar v3.
+  assert.equal(await cache.obtener(), "v2");
+  assert.equal(llamada, 2);
+});
+
+test("cacheCatalogos: un fallo transitorio no queda atrapado en caché y permite reintentar", async () => {
+  let intento = 0;
+  const cache = crearCacheConInvalidacion<string>(60_000, async () => {
+    intento += 1;
+    if (intento === 1) throw new Error("Fallo transitorio");
+    return "recuperado";
+  });
+
+  await assert.rejects(() => cache.obtener(), /Fallo transitorio/);
+  assert.equal(await cache.obtener(), "recuperado");
+  assert.equal(intento, 2);
 });

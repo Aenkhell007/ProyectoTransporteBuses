@@ -18,6 +18,7 @@ const PoliticaReembolso = lazy(() => import('./features/operacion/PoliticaReembo
 const CooperativaResumen = lazy(() => import('./features/operacion/CooperativaResumen'));
 const FrecuenciasGestion = lazy(() => import('./features/operacion/FrecuenciasGestion'));
 const HojaRutaGestion = lazy(() => import('./features/operacion/HojaRutaGestion'));
+const PersonalGestion = lazy(() => import('./features/operacion/PersonalGestion'));
 const TarifasGestion = lazy(() => import('./features/operacion/TarifasGestion'));
 const CooperativasAdmin = lazy(() => import('./features/operacion/CooperativasAdmin'));
 const UsuariosPage = lazy(() => import('./features/identidad/UsuariosPage'));
@@ -96,6 +97,7 @@ function RutasAplicacion() {
         <Route path="configuracion/tarifas/politica" element={<PoliticaReembolso />} />
         <Route path="configuracion/politica-reembolso" element={<PoliticaReembolso />} />
         <Route path="hoja-ruta" element={<HojaRutaGestion />} />
+        <Route path="personal" element={<PersonalGestion />} />
         <Route path="frecuencias" element={<FrecuenciasGestion />} />
         <Route path="frecuencias/grupos" element={<CompatibilidadesConectadas />} />
         <Route path="grupos" element={<GruposGestionConectada />} />

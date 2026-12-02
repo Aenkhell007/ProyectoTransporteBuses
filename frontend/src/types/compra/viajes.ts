@@ -1,3 +1,5 @@
+import type { ModalidadViaje } from "./catalogo";
+
 // GET /viajes (buscar_viajes) y GET /viajes/:id. Ver docs/api/compra-endpoints.md.
 
 /** Códigos de clases_asiento. Tanto VIP como EJECUTIVO se muestran como VIP. */
@@ -31,13 +33,39 @@ export interface BusViaje {
 
 export interface ParadaViaje {
   orden: number;
+  ciudad_id?: string;
   ciudad: string;
+  provincia?: string;
+  terminal_id?: string;
   terminal: string;
+  tipo_punto?: string;
+}
+
+export interface RutaActivaResultado {
+  frecuencia_id: string;
+  ruta_id: string;
+  codigo: string;
+  ruta: string;
+  cooperativa_id: string;
+  cooperativa: string;
+  tipo_viaje: TipoViaje;
+  hora_salida: string;
+  modalidad: ModalidadViaje;
+  provincia: string | null;
+  origen: ParadaViaje;
+  destino: ParadaViaje;
+  paradas: (ParadaViaje & { minutos: number })[];
+  viajes_proximos: number;
+  proxima_salida: string | null;
 }
 
 export interface ViajeResultado {
   viaje_id: string;
   cooperativa: string;
+  modalidad?: ModalidadViaje;
+  ambito_operacion?: string;
+  provincia?: string | null;
+  paradas_total?: number;
   salida: string;
   llegada: string;
   origen_orden: number;
@@ -57,6 +85,9 @@ export interface ViajeResultado {
 
 export interface DetalleViaje {
   viaje_id: string;
+  modalidad?: ModalidadViaje;
+  ambito_operacion?: string;
+  provincia?: string | null;
   tipo_viaje: TipoViaje;
   salida: string;
   llegada: string;

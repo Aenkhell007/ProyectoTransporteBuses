@@ -15,6 +15,7 @@ import { conSesion } from "../sesion";
 import { validarArchivo, nombreSeguro, ErrorPago } from "../pagos/validacion";
 import { origenPermitido } from "../origen";
 import { guardarArchivo } from "../pagos/archivos";
+import { crearCacheConInvalidacion } from "./cacheCatalogos";
 
 export const compraRouter = Router();
 export class ErrorCompraServidor extends Error {
@@ -143,60 +144,24 @@ compraRouter.use((req: Request, res: Response, next: NextFunction) => {
 // Catálogo público con caché TTL en memoria de 60 s y deduplicación en vuelo.
 // Se invalida automáticamente al editar flota, identidad, frecuencias, tarifas o publicar salidas.
 const CATALOGOS_TTL_MS = 60_000;
-let catalogoCache: { datos: any; expira: number } | null = null;
-let catalogoPendiente: Promise<any> | null = null;
-let contactoCache: { datos: any; expira: number } | null = null;
-let contactoPendiente: Promise<any> | null = null;
+const cacheCatalogos = crearCacheConInvalidacion(CATALOGOS_TTL_MS, async () =>
+  (await pool.query("SELECT transporte.compra_catalogos() datos")).rows[0].datos,
+);
+const cacheContacto = crearCacheConInvalidacion(CATALOGOS_TTL_MS, async () =>
+  (await pool.query("SELECT transporte.contacto_publico() datos")).rows[0].datos,
+);
 
 export function invalidarCacheCatalogos() {
-  catalogoCache = null;
-  contactoCache = null;
+  cacheCatalogos.invalidar();
+  cacheContacto.invalidar();
 }
 
 function catalogos() {
-  const ahora = Date.now();
-  if (catalogoCache && catalogoCache.expira > ahora) {
-    return Promise.resolve(catalogoCache.datos);
-  }
-  if (!catalogoPendiente) {
-    const consulta = pool
-      .query("SELECT transporte.compra_catalogos() datos")
-      .then((r) => {
-        const datos = r.rows[0].datos;
-        catalogoCache = { datos, expira: Date.now() + CATALOGOS_TTL_MS };
-        return datos;
-      });
-    catalogoPendiente = consulta;
-    void consulta
-      .finally(() => {
-        if (catalogoPendiente === consulta) catalogoPendiente = null;
-      })
-      .catch(() => {});
-  }
-  return catalogoPendiente;
+  return cacheCatalogos.obtener();
 }
 
 function contactoPublico() {
-  const ahora = Date.now();
-  if (contactoCache && contactoCache.expira > ahora) {
-    return Promise.resolve(contactoCache.datos);
-  }
-  if (!contactoPendiente) {
-    const consulta = pool
-      .query("SELECT transporte.contacto_publico() datos")
-      .then((r) => {
-        const datos = r.rows[0].datos;
-        contactoCache = { datos, expira: Date.now() + CATALOGOS_TTL_MS };
-        return datos;
-      });
-    contactoPendiente = consulta;
-    void consulta
-      .finally(() => {
-        if (contactoPendiente === consulta) contactoPendiente = null;
-      })
-      .catch(() => {});
-  }
-  return contactoPendiente;
+  return cacheContacto.obtener();
 }
 
 compraRouter.get('/catalogos/contacto',ruta(async(_req,res)=>{
@@ -208,6 +173,32 @@ compraRouter.get(
   ruta(async (_req, res) => {
     res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
     res.json({ data: (await catalogos()).ciudades });
+  }),
+);
+compraRouter.get(
+  "/catalogos/busqueda",
+  ruta(async (_req, res) => {
+    res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+    const c = await catalogos();
+    res.json(
+      c.busqueda_publica ?? {
+        interprovincial: { provincias: [], cooperativas: [], ubicaciones: [] },
+        intraprovincial: { provincias: [], cooperativas: [], ubicaciones: [] },
+      },
+    );
+  }),
+);
+compraRouter.get(
+  "/catalogos/intraprovincial",
+  ruta(async (_req, res) => {
+    res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+    res.json(
+      (await catalogos()).intraprovincial ?? {
+        provincias: [],
+        cooperativas: [],
+        ciudades: [],
+      },
+    );
   }),
 );
 compraRouter.get(
@@ -229,76 +220,131 @@ compraRouter.get(
     });
   }),
 );
+function construirParametrosBusqueda(q: Request["query"]): Record<string, unknown> {
+  const modalidadRaw =
+    typeof q.modalidad === "string" && q.modalidad.trim()
+      ? q.modalidad.trim().toUpperCase()
+      : "INTERPROVINCIAL";
+  if (!["INTERPROVINCIAL", "INTRAPROVINCIAL"].includes(modalidadRaw)) {
+    throw new ErrorCompraServidor(422, "Modalidad de viaje no válida.", "modalidad");
+  }
+
+  const hoy = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Guayaquil",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+  const origen = q.origen_ciudad_id ? id(q.origen_ciudad_id, "origen_ciudad_id") : null;
+  const destino = q.destino_ciudad_id ? id(q.destino_ciudad_id, "destino_ciudad_id") : null;
+  const origenTerm = q.origen_terminal_id ? id(q.origen_terminal_id, "origen_terminal_id") : null;
+  const destinoTerm = q.destino_terminal_id ? id(q.destino_terminal_id, "destino_terminal_id") : null;
+
+  if (origenTerm && destinoTerm && origenTerm === destinoTerm) {
+    throw new ErrorCompraServidor(
+      422,
+      "El punto de destino debe ser distinto del de origen.",
+      "destino_terminal_id",
+    );
+  }
+  if (origen && destino && origen === destino && !origenTerm && !destinoTerm) {
+    throw new ErrorCompraServidor(
+      422,
+      "El destino debe ser distinto del origen (o elige puntos distintos).",
+      "destino_ciudad_id",
+    );
+  }
+
+  const dia = q.fecha ? fecha(q.fecha) : null;
+  if (dia && dia < hoy) {
+    throw new ErrorCompraServidor(
+      422,
+      "Selecciona una fecha actual o futura.",
+      "fecha",
+    );
+  }
+
+  let provincia: string | null = null;
+  if (modalidadRaw === "INTRAPROVINCIAL" && typeof q.provincia === "string" && q.provincia.trim()) {
+    provincia = q.provincia.trim();
+    if (provincia.length > 100) {
+      throw new ErrorCompraServidor(422, "Provincia no válida.", "provincia");
+    }
+  }
+
+  const cantidad =
+    q.cantidad !== undefined && q.cantidad !== ""
+      ? entero(q.cantidad, 1, 10, "cantidad")
+      : null;
+
+  const p: Record<string, unknown> = {
+    modalidad: modalidadRaw,
+    origen,
+    destino,
+    origen_terminal: origenTerm,
+    destino_terminal: destinoTerm,
+    provincia,
+    fecha: dia,
+    cantidad,
+    cursor: q.cursor ? entero(q.cursor, 0, 1000000, "cursor") : 0,
+  };
+
+  if (q.cooperativa) p.cooperativa = id(q.cooperativa, "cooperativa");
+  for (const [k, opciones] of Object.entries({
+    clase: ["NORMAL", "VIP", "EJECUTIVO"],
+    tipo_viaje: ["DIRECTO", "CON_PARADAS"],
+    hora: ["MADRUGADA", "MANANA", "TARDE", "NOCHE"],
+    orden: ["salida", "precio"],
+  })) {
+    if (q[k]) {
+      if (typeof q[k] !== "string" || !opciones.includes(q[k] as string))
+        throw new ErrorCompraServidor(422, "Filtro no válido.", k);
+      p[k] = k === "clase" && q[k] === "EJECUTIVO" ? "VIP" : q[k];
+    }
+  }
+  for (const k of ["chasis", "carroceria"]) {
+    if (q[k]) {
+      if (typeof q[k] !== "string" || (q[k] as string).length > 100)
+        throw new ErrorCompraServidor(422, "Filtro no válido.", k);
+      p[k] = q[k];
+    }
+  }
+  for (const k of ["precio_min", "precio_max"]) {
+    if (q[k] !== undefined && q[k] !== "")
+      p[k] = entero(q[k], 0, 100000000, k);
+  }
+  if (
+    p.precio_min !== undefined &&
+    p.precio_max !== undefined &&
+    Number(p.precio_min) > Number(p.precio_max)
+  ) {
+    throw new ErrorCompraServidor(
+      422,
+      "El mínimo supera al máximo.",
+      "precio_min",
+    );
+  }
+  return p;
+}
+
+compraRouter.get(
+  "/rutas",
+  ruta(async (req, res) => {
+    const p = construirParametrosBusqueda(req.query);
+    const datos = (
+      await pool.query("SELECT transporte.compra_rutas_activas($1::jsonb) datos", [
+        JSON.stringify(p),
+      ])
+    ).rows[0]?.datos;
+    res.json({ data: Array.isArray(datos) ? datos : [] });
+  }),
+);
+
 compraRouter.get(
   "/viajes",
   ruta(async (req, res) => {
-    const q = req.query;
-    const origen = id(q.origen_ciudad_id, "origen_ciudad_id"),
-      destino = id(q.destino_ciudad_id, "destino_ciudad_id");
-    if (origen === destino)
-      throw new ErrorCompraServidor(
-        422,
-        "El destino debe ser distinto del origen.",
-        "destino_ciudad_id",
-      );
-    const dia = fecha(q.fecha);
-    const hoy = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/Guayaquil",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(new Date());
-    if (dia < hoy)
-      throw new ErrorCompraServidor(
-        422,
-        "Selecciona una fecha actual o futura.",
-        "fecha",
-      );
-    const p: Record<string, unknown> = {
-      origen,
-      destino,
-      fecha: dia,
-      cantidad: entero(q.cantidad, 1, 10, "cantidad"),
-      cursor: q.cursor ? entero(q.cursor, 0, 1000000, "cursor") : 0,
-    };
-    if (q.origen_terminal_id) {
-      p.origen_terminal = id(q.origen_terminal_id, "origen_terminal_id");
-    }
-    if (q.destino_terminal_id) {
-      p.destino_terminal = id(q.destino_terminal_id, "destino_terminal_id");
-    }
-    if (q.cooperativa) p.cooperativa = id(q.cooperativa, "cooperativa");
-    for (const [k, opciones] of Object.entries({
-      clase: ["NORMAL", "VIP", "EJECUTIVO"],
-      tipo_viaje: ["DIRECTO", "CON_PARADAS"],
-      hora: ["MADRUGADA", "MANANA", "TARDE", "NOCHE"],
-      orden: ["salida", "precio"],
-    })) {
-      if (q[k]) {
-        if (typeof q[k] !== "string" || !opciones.includes(q[k] as string))
-          throw new ErrorCompraServidor(422, "Filtro no válido.", k);
-        p[k] = k === "clase" && q[k] === "EJECUTIVO" ? "VIP" : q[k];
-      }
-    }
-    for (const k of ["chasis", "carroceria"])
-      if (q[k]) {
-        if (typeof q[k] !== "string" || (q[k] as string).length > 100)
-          throw new ErrorCompraServidor(422, "Filtro no válido.", k);
-        p[k] = q[k];
-      }
-    for (const k of ["precio_min", "precio_max"])
-      if (q[k] !== undefined && q[k] !== "")
-        p[k] = entero(q[k], 0, 100000000, k);
-    if (
-      p.precio_min !== undefined &&
-      p.precio_max !== undefined &&
-      Number(p.precio_min) > Number(p.precio_max)
-    )
-      throw new ErrorCompraServidor(
-        422,
-        "El mínimo supera al máximo.",
-        "precio_min",
-      );
+    const p = construirParametrosBusqueda(req.query);
     const resultado = (
       await pool.query("SELECT transporte.compra_buscar($1::jsonb) datos", [
         JSON.stringify(p),

@@ -3,22 +3,29 @@ import type {
   ClaseAsientoCodigo,
   Cooperativa,
   DetalleViaje,
+  RutaActivaResultado,
   ViajeResultado,
 } from "../../types/compra/viajes";
 import type { CriteriosBusqueda } from "./busqueda";
 import type { FiltrosViajes } from "./filtrosViajes";
 import { apiCompra } from "./cliente";
-export function buscarViajes(
+
+function construirQueryBusqueda(
   criterios: CriteriosBusqueda,
   filtros: FiltrosViajes,
-  cursor: string | null,
-): Promise<ListaPaginada<ViajeResultado>> {
-  const p = new URLSearchParams({
-    origen_ciudad_id: criterios.origen,
-    destino_ciudad_id: criterios.destino,
-    fecha: criterios.fecha,
-    cantidad: String(criterios.cantidad),
-  });
+  cursor?: string | null,
+): URLSearchParams {
+  const p = new URLSearchParams();
+  if (criterios.modalidad === "INTRAPROVINCIAL") {
+    p.set("modalidad", "INTRAPROVINCIAL");
+  }
+  if (criterios.cantidad !== null) {
+    p.set("cantidad", String(criterios.cantidad));
+  }
+  if (criterios.origen) p.set("origen_ciudad_id", criterios.origen);
+  if (criterios.destino) p.set("destino_ciudad_id", criterios.destino);
+  if (criterios.fecha) p.set("fecha", criterios.fecha);
+  if (criterios.provincia) p.set("provincia", criterios.provincia);
   if (criterios.origenTerminal) {
     p.set("origen_terminal_id", criterios.origenTerminal);
   }
@@ -28,7 +35,22 @@ export function buscarViajes(
   for (const [k, v] of Object.entries(filtros))
     if (v !== "" && v !== null) p.set(k, String(v));
   if (cursor) p.set("cursor", cursor);
-  return apiCompra(`/viajes?${p}`);
+  return p;
+}
+
+export function buscarViajes(
+  criterios: CriteriosBusqueda,
+  filtros: FiltrosViajes,
+  cursor: string | null,
+): Promise<ListaPaginada<ViajeResultado>> {
+  return apiCompra(`/viajes?${construirQueryBusqueda(criterios, filtros, cursor)}`);
+}
+
+export function buscarRutasActivas(
+  criterios: CriteriosBusqueda,
+  filtros: FiltrosViajes,
+): Promise<{ data: RutaActivaResultado[] }> {
+  return apiCompra(`/rutas?${construirQueryBusqueda(criterios, filtros)}`);
 }
 export function obtenerDetalleViaje(
   viajeId: string,

@@ -20,18 +20,21 @@ import { infoServicioBus, nombreGrupo } from "../../components/compra/TripCard";
 import { formatearCentavos } from "../../features/compra/dinero";
 import { formatearDuracion, minutosEntre } from "../../features/compra/fechas";
 export default function SeleccionAsientosPage() {
-  const [p] = useSearchParams(),
+  const [p, setParams] = useSearchParams(),
     navegar = useNavigate(),
     location = useLocation();
   const { usuario, cargando: sesionCargando } = useAuth();
   const id = p.get("viaje_id"),
     o = Number(p.get("origen_orden")),
     d = Number(p.get("destino_orden")),
-    cantidad = Number(p.get("cantidad"));
+    cantidadRaw = p.get("cantidad"),
+    cantidad: number | null =
+      cantidadRaw !== null && cantidadRaw.trim() !== "" ? Number(cantidadRaw) : null;
   const reservaId = p.get("reserva_id");
   const [reserva, setReserva] = useState<ReservaPendiente | null>(null);
   const [confirmandoCambio, setConfirmandoCambio] = useState(false);
   const [resumenMovilAbierto, setResumenMovilAbierto] = useState(false);
+  const cantidadEfectiva = reserva ? reserva.cantidad : cantidad;
   const valido =
     !!id &&
     p.has("origen_orden") &&
@@ -40,9 +43,8 @@ export default function SeleccionAsientosPage() {
     o >= 0 &&
     Number.isInteger(d) &&
     d > o &&
-    Number.isInteger(cantidad) &&
-    cantidad >= 1 &&
-    cantidad <= 10;
+    (cantidad === null ||
+      (Number.isInteger(cantidad) && cantidad >= 1 && cantidad <= 10));
   const [viaje, setViaje] = useState<
       (DetalleViaje & { mapa: MapaViaje }) | null
     >(null),
@@ -71,7 +73,7 @@ export default function SeleccionAsientosPage() {
       reservaId ? obtenerReserva(reservaId) : Promise.resolve(null),
     ]).then(([v, r]) => {
       if (!vigente) return;
-      if (r && (r.viaje.viaje_id !== id || r.viaje.origen.orden !== o || r.viaje.destino.orden !== d || r.cantidad !== cantidad))
+      if (r && (r.viaje.viaje_id !== id || r.viaje.origen.orden !== o || r.viaje.destino.orden !== d || (cantidad !== null && r.cantidad !== cantidad)))
         throw new ErrorCompra(409, { mensaje: "La reserva no corresponde a este viaje. Vuelve a los resultados." });
       if (r && (r.estado === "VENCIDA" || r.estado === "CANCELADA" || (r.estado === "PENDIENTE" && Date.parse(r.expires_at) <= Date.now()))) {
         throw new ErrorCompra(409, { mensaje: "La retención terminó. Vuelve a los resultados para elegir nuevamente." });
@@ -89,9 +91,9 @@ export default function SeleccionAsientosPage() {
     return () => {
       vigente = false;
     };
-  }, [id, o, d, cantidad, valido, version, reservaId, usuario?.id, sesionCargando]);
+  }, [id, o, d, valido, version, reservaId, usuario?.id, sesionCargando]);
   async function confirmar() {
-    if (!id || !viaje || enviando || seleccion.length !== cantidad) return;
+    if (!id || !viaje || enviando || cantidadEfectiva === null || seleccion.length !== cantidadEfectiva) return;
     if (!usuario) {
       navegar("/iniciar-sesion", { state: { from: location } });
       return;
@@ -173,7 +175,7 @@ export default function SeleccionAsientosPage() {
       ? Math.round((totalRecargoVip * 100) / baseVipParaPct)
       : 0;
   const deshabilitadoContinuar =
-    enviando || sesionCargando || cargando || (!bloqueada && seleccion.length !== cantidad) || confirmandoCambio;
+    enviando || sesionCargando || cargando || cantidadEfectiva === null || (!bloqueada && seleccion.length !== cantidadEfectiva) || confirmandoCambio;
   const textoContinuar = enviando
     ? "Guardando…"
     : bloqueada
@@ -260,9 +262,25 @@ export default function SeleccionAsientosPage() {
     </dl>
   );
 
+  const actualizarTramoOPasajeros = (nuevoO: number, nuevoD: number, nuevaCant: number | null) => {
+    const siguiente = new URLSearchParams(p);
+    siguiente.set("origen_orden", String(nuevoO));
+    siguiente.set("destino_orden", String(nuevoD));
+    if (nuevaCant !== null) siguiente.set("cantidad", String(nuevaCant));
+    else siguiente.delete("cantidad");
+    setSeleccion([]);
+    setParams(siguiente, { replace: true });
+  };
+
   // El enlace conserva los criterios que devuelve el detalle, sin inventar IDs de ciudades.
   const datosRuta=viaje as (typeof viaje & {origen?:{ciudad_id:string};destino?:{ciudad_id:string}});
-  const resultados=datosRuta?.origen&&datosRuta.destino?`/viajes?${new URLSearchParams({origen:datosRuta.origen.ciudad_id,destino:datosRuta.destino.ciudad_id,fecha:diaEnEcuador(viaje!.salida),cantidad:String(cantidad)})}`:"/";
+  const resultados=datosRuta?.origen&&datosRuta.destino?`/viajes?${new URLSearchParams({
+    ...(viaje?.modalidad === "INTRAPROVINCIAL" ? { modalidad: "intraprovincial" } : {}),
+    origen:datosRuta.origen.ciudad_id,
+    destino:datosRuta.destino.ciudad_id,
+    fecha:diaEnEcuador(viaje!.salida),
+    ...(cantidadEfectiva !== null ? { cantidad: String(cantidadEfectiva) } : {}),
+  })}`:"/";
   return <section className="mx-auto my-5 w-[calc(100%-24px)] max-w-[1440px] rounded-lg bg-white p-4 text-[#08035b] sm:w-[calc(100%-36px)] sm:p-5">
     <BookingProgress pasoActual={3}/>
     {cargando&&<p role="status" className="p-6">Consultando disponibilidad…</p>}
@@ -286,11 +304,91 @@ export default function SeleccionAsientosPage() {
       </aside>
       <div className="min-w-0 rounded-lg border border-indigo-100 p-3 sm:p-4">
         <h1 className="text-2xl font-bold">Selecciona tus asientos</h1>
-        <p className="mb-5 mt-1 text-sm text-slate-600">Selecciona un asiento por pasajero. {cantidad===1?'Completa tu selección para continuar.':`Completa los ${cantidad} para continuar.`}</p>
+        <p className="mb-4 mt-1 text-sm text-slate-600">
+          {cantidadEfectiva === null
+            ? "Primero indica cuántos pasajeros viajan para habilitar la selección de asientos."
+            : `Selecciona un asiento por pasajero. ${cantidadEfectiva === 1 ? "Completa tu selección para continuar." : `Completa los ${cantidadEfectiva} para continuar.`}`}
+        </p>
+        {!reserva && (cantidadEfectiva === null || viaje.modalidad === "INTRAPROVINCIAL" || (viaje.tipo_viaje === "CON_PARADAS" && viaje.paradas.length > 2)) && (
+          <div className={`mb-4 grid gap-3 rounded-lg border p-3 ${viaje.tipo_viaje === "CON_PARADAS" && viaje.paradas.length > 2 ? "sm:grid-cols-3" : "sm:grid-cols-1 max-w-xs"} ${cantidadEfectiva === null ? "border-amber-300 bg-amber-50/70" : "border-blue-100 bg-sky-50/60"}`}>
+            {viaje.tipo_viaje === "CON_PARADAS" && viaje.paradas.length > 2 && (
+              <>
+                <label className="grid gap-1 text-xs font-semibold text-[#08035b]">
+                  Subes en
+                  <select
+                    aria-label="Parada de subida"
+                    className="min-h-9 rounded-md border border-blue-200 bg-white px-2 py-1.5 text-sm font-normal text-slate-800"
+                    value={o}
+                    disabled={enviando}
+                    onChange={(e) => {
+                      const nuevoO = Number(e.target.value);
+                      const opcionesBajada = viaje.paradas.filter((x) => x.orden > nuevoO);
+                      const nuevoD = d > nuevoO ? d : (opcionesBajada[opcionesBajada.length - 1]?.orden ?? d);
+                      actualizarTramoOPasajeros(nuevoO, nuevoD, cantidad);
+                    }}
+                  >
+                    {viaje.paradas.slice(0, -1).map((parada) => (
+                      <option key={parada.orden} value={parada.orden}>
+                        {parada.ciudad} · {parada.terminal} ({formatearHora(parada.hora)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-xs font-semibold text-[#08035b]">
+                  Bajas en
+                  <select
+                    aria-label="Parada de bajada"
+                    className="min-h-9 rounded-md border border-blue-200 bg-white px-2 py-1.5 text-sm font-normal text-slate-800"
+                    value={d}
+                    disabled={enviando}
+                    onChange={(e) => actualizarTramoOPasajeros(o, Number(e.target.value), cantidad)}
+                  >
+                    {viaje.paradas
+                      .filter((parada) => parada.orden > o)
+                      .map((parada) => (
+                        <option key={parada.orden} value={parada.orden}>
+                          {parada.ciudad} · {parada.terminal} ({formatearHora(parada.hora)})
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              </>
+            )}
+            <label className="grid gap-1 text-xs font-semibold text-[#08035b]">
+              Pasajeros *
+              <select
+                aria-label="Cantidad de pasajeros"
+                className="min-h-9 rounded-md border border-blue-200 bg-white px-2 py-1.5 text-sm font-normal text-slate-800"
+                value={cantidad === null ? "" : String(cantidad)}
+                disabled={enviando}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const nuevaCant = val === "" ? null : Number(val);
+                  if (nuevaCant !== null && seleccion.length > nuevaCant) {
+                    setSeleccion((actual) => actual.slice(0, nuevaCant));
+                  } else if (nuevaCant === null) {
+                    setSeleccion([]);
+                  }
+                  const siguiente = new URLSearchParams(p);
+                  if (nuevaCant !== null) siguiente.set("cantidad", String(nuevaCant));
+                  else siguiente.delete("cantidad");
+                  setParams(siguiente, { replace: true });
+                }}
+              >
+                <option value="">Selecciona cuántos viajan…</option>
+                {Array.from({ length: 10 }, (_, idx) => idx + 1).map((n) => (
+                  <option key={n} value={n}>
+                    {n} {n === 1 ? "pasajero" : "pasajeros"}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
         {reserva && <p role="status" className="mb-4 rounded bg-blue-50 p-3 text-sm">{bloqueada ? "Esta reserva ya no admite cambios de asientos. Consulta su estado de pago." : "Recuperamos tus asientos y los datos de pasajeros. Puedes continuar o cambiar tu selección antes de enviar el comprobante. El plazo de retención se mantiene."}</p>}
-        <fieldset disabled={bloqueada || enviando || confirmandoCambio}>
+        <fieldset disabled={bloqueada || enviando || confirmandoCambio || cantidadEfectiva === null}>
           <legend className="sr-only">Selección de asientos</legend>
-          <SelectorAsientos key={`${id}-${version}`} mapa={mapaEditable!} cantidad={cantidad} seleccion={seleccion} onChange={cambiar}/>
+          <SelectorAsientos key={`${id}-${o}-${d}-${version}`} mapa={mapaEditable!} cantidad={cantidadEfectiva ?? 0} seleccion={seleccion} onChange={cambiar}/>
         </fieldset>
       </div>
       <aside className="hidden rounded-lg border border-indigo-100 bg-white p-4 lg:sticky lg:top-4 lg:block lg:max-h-[calc(100dvh-7.5rem)] lg:overflow-y-auto">
@@ -309,7 +407,9 @@ export default function SeleccionAsientosPage() {
             </div>
           </div>
         )}
-        <p aria-live="polite" className="mt-3 rounded bg-blue-50 p-3 text-sm font-semibold">{seleccion.length} de {cantidad} asientos seleccionados</p>
+        <p aria-live="polite" className="mt-3 rounded bg-blue-50 p-3 text-sm font-semibold">
+          {cantidadEfectiva === null ? "Indica cuántos pasajeros viajan" : `${seleccion.length} de ${cantidadEfectiva} asientos seleccionados`}
+        </p>
         <h3 className="mt-4 font-bold">Asientos seleccionados</h3>
         <ul className="my-3 space-y-2.5 text-sm">{listaAsientosElegidos}</ul>
         {desgloseTarifas}
@@ -328,7 +428,9 @@ export default function SeleccionAsientosPage() {
           onClick={() => setResumenMovilAbierto((abierto) => !abierto)}
           className="flex min-h-10 w-full items-center justify-between gap-2 text-left text-sm font-bold text-[#08035b]"
         >
-          <span>{seleccion.length} de {cantidad} asientos seleccionados</span>
+          <span>
+            {cantidadEfectiva === null ? "Selecciona cantidad de pasajeros" : `${seleccion.length} de ${cantidadEfectiva} asientos seleccionados`}
+          </span>
           <span className="flex items-center gap-2">
             <span>{formatearCentavos(totalEstimado)}</span>
             <Icono nombre={resumenMovilAbierto ? "chevronAbajo" : "chevronArriba"} className="h-4 w-4" />

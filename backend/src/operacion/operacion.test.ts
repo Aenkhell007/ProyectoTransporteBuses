@@ -34,6 +34,44 @@ test('asignaciones: detecta duplicados y solapamientos, incluso al cruzar median
   ]));
 });
 
+test('asignaciones: segundo conductor valida persona distinta y cruce entre roles en viajes solapados', () => {
+  const base = {
+    frecuenciaId: 'f1', busId: 'b1', conductor: 'c1', conductorSecundario: 'c2', dia: '2027-01-01',
+    salida: '2027-01-01T08:00:00-05:00', liberacion: '2027-01-01T12:00:00-05:00',
+  };
+  assert.throws(
+    () => detectarConflictosEnLote([{ ...base, conductorSecundario: 'c1' }]),
+    /personas distintas/,
+  );
+  assert.throws(
+    () => detectarConflictosEnLote([
+      base,
+      {
+        frecuenciaId: 'f2', busId: 'b2', conductor: 'c3', conductorSecundario: 'c1', dia: '2027-01-01',
+        salida: '2027-01-01T10:00:00-05:00', liberacion: '2027-01-01T14:00:00-05:00',
+      },
+    ]),
+    /conductor tiene/,
+  );
+  assert.throws(
+    () => detectarConflictosEnLote([
+      base,
+      {
+        frecuenciaId: 'f2', busId: 'b2', conductor: 'c2', conductorSecundario: 'c4', dia: '2027-01-01',
+        salida: '2027-01-01T11:30:00-05:00', liberacion: '2027-01-01T13:30:00-05:00',
+      },
+    ]),
+    /conductor tiene/,
+  );
+  assert.doesNotThrow(() => detectarConflictosEnLote([
+    base,
+    {
+      frecuenciaId: 'f2', busId: 'b2', conductor: 'c2', conductorSecundario: 'c1', dia: '2027-01-01',
+      salida: base.liberacion, liberacion: '2027-01-01T16:00:00-05:00',
+    },
+  ]));
+});
+
 test('jornadas: regla por defecto 5 días seguidos y 2 de descanso obligatorio', () => {
   assert.deepEqual(normalizarReglasJornada(null), { maxDiasTrabajo: 5, diasDescanso: 2, diasParada: 2 });
   assert.equal(
@@ -252,4 +290,42 @@ test('rueda completa y continuidad semanal: incluye los 8 buses sin excluir ning
   assert.equal(lunesF1, domingoParadas[domingoParadas.length - 1], 'Lunes F1 debe recibir al último bus de Parada del domingo');
   assert.equal(lunesF2, porFreqDomingo.get('f1'), 'Lunes F2 debe recibir al bus que estuvo en F1 el domingo');
   assert.equal(new Set(plan2.propuestas.map((p) => p.busId)).size, 8);
+});
+
+test('asignaciones: valida lote amplio sin solapes y detecta cruce en la ultima fila', () => {
+  const loteValido = Array.from({ length: 120 }, (_, i) => {
+    const horaIni = String((i % 20)).padStart(2, '0');
+    const dia = `2027-06-${String(Math.floor(i / 20) + 1).padStart(2, '0')}`;
+    const ini = `${dia}T${horaIni}:00:00-05:00`;
+    const fin = new Date(Date.parse(ini) + 50 * 60_000).toISOString();
+    return {
+      frecuenciaId: `f-${i % 10}`,
+      busId: `b-${i}`,
+      conductor: `c-${i}`,
+      conductorSecundario: `cs-${i}`,
+      dia,
+      salida: ini,
+      liberacion: fin,
+    };
+  });
+  // Ajustar frecuenciaId única por día en el lote válido
+  const loteSinDuplicados = loteValido.map((item, idx) => ({
+    ...item,
+    frecuenciaId: `f-${idx}`,
+  }));
+  assert.doesNotThrow(() => detectarConflictosEnLote(loteSinDuplicados));
+
+  const conCruceFinal = [
+    ...loteSinDuplicados,
+    {
+      frecuenciaId: 'f-extra',
+      busId: 'b-extra',
+      conductor: 'c-libre',
+      conductorSecundario: loteSinDuplicados[0].conductor,
+      dia: loteSinDuplicados[0].dia,
+      salida: loteSinDuplicados[0].salida,
+      liberacion: loteSinDuplicados[0].liberacion,
+    },
+  ];
+  assert.throws(() => detectarConflictosEnLote(conCruceFinal), /conductor tiene/);
 });

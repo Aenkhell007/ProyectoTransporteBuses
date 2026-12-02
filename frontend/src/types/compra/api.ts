@@ -15,4 +15,6 @@ export interface ErrorApiCuerpo {
 export interface ListaPaginada<T> {
   data: T[];
   next_cursor: string | null;
+  ventana_fecha?: "EXACTA" | "HOY" | "PROXIMOS";
+  fecha_referencia?: string | null;
 }
