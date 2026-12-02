@@ -55,6 +55,21 @@ export function estadoError(error: unknown): { status: number; mensaje: string }
   }
 }
 
+/** Los errores SQL de iniciar_viaje y finalizar_viaje llevan mensajes propios del viaje. */
+export function errorViaje(error: unknown): unknown {
+  if (error instanceof ErrorAbordaje) return error;
+  switch ((error as { code?: string } | null)?.code) {
+    case "P0002":
+      return new ErrorAbordaje(404, "Viaje no encontrado.");
+    case "42501":
+      return new ErrorAbordaje(403, "No tienes permiso para operar este viaje.");
+    case "P0001":
+      return new ErrorAbordaje(409, "El viaje no está en un estado válido para esta acción.");
+    default:
+      return error;
+  }
+}
+
 type Contexto = <T>(req: Request, trabajo: (db: PoolClient) => Promise<T>) => Promise<T>;
 
 function sesionPorCookie<T>(req: Request, trabajo: (db: PoolClient) => Promise<T>) {
@@ -90,6 +105,30 @@ export function crearAbordajeRouter(contexto: Contexto = sesionPorCookie) {
       next(e);
     }
   });
+
+  router.get("/viajes", async (req, res, next) => {
+    try {
+      const viajes = await contexto(req, async (db) => (await db.query("SELECT transporte.viajes_abordaje() AS datos")).rows[0]?.datos ?? []);
+      res.json({ viajes });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  for (const [accion, funcion, mensaje] of [
+    ["iniciar", "iniciar_viaje", "Viaje iniciado."],
+    ["finalizar", "finalizar_viaje", "Viaje finalizado."],
+  ] as const) {
+    router.post(`/viajes/:id/${accion}`, async (req, res, next) => {
+      try {
+        const id = uuidAbordaje(req.params.id, "viaje");
+        const viaje = await contexto(req, async (db) => (await db.query(`SELECT transporte.${funcion}($1::uuid) AS datos`, [id])).rows[0]?.datos);
+        res.json({ viaje, mensaje });
+      } catch (e) {
+        next(errorViaje(e));
+      }
+    });
+  }
 
   router.post("/registrar", async (req, res, next) => {
     try {
