@@ -269,8 +269,8 @@ export function PassengerForm({
             id={`${id}-telefono`}
             etiqueta={
               esComprador
-                ? "Teléfono / WhatsApp"
-                : "Teléfono / WhatsApp (opcional)"
+                ? "Teléfono"
+                : "Teléfono (opcional)"
             }
             obligatorio={esComprador}
           >

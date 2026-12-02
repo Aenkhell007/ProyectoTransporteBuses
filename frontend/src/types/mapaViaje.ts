@@ -11,7 +11,7 @@ export interface CeldaMapa {
   columna: number;
   tipo: TipoCeldaMapa;
   codigo: string | null;
-  clase: string | null; // código de clases_asiento: NORMAL o EJECUTIVO
+  clase: string | null; // código de clases_asiento: NORMAL, VIP o EJECUTIVO
   estado: EstadoCelda;
 }
 

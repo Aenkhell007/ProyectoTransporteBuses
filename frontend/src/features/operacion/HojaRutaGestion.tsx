@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { guardarOperacion, sumarDias, type Asignacion, type Viaje } from './api';
+import { Link } from 'react-router';
+import { guardarOperacion, hoy, sumarDias, type Asignacion, type Viaje } from './api';
+import { busPuedeTrabajarDia, cupoDiarioOperativo, normalizarReglasJornada } from './reglasJornada';
 import {
   useOperacion,
   Titulo,
@@ -8,6 +10,7 @@ import {
   SelectorAmbito,
   Mensajes,
   Aviso,
+  Estado,
   Icono,
   campo,
   boton,
@@ -25,6 +28,8 @@ const etiqueta = (dia: string) =>
   });
 
 const claveCelda = (fecha: string, frecuenciaId: string) => `${fecha}::${frecuenciaId}`;
+const claveBusDia = (busId: string, dia: string) => `${busId}::${dia}`;
+const salidaEnMs = (fecha: string, hora: string) => Date.parse(`${fecha}T${hora}:00-05:00`);
 
 export default function HojaRutaGestion() {
   const a = useOperacion(6, 'planificacion');
@@ -34,7 +39,57 @@ export default function HojaRutaGestion() {
   const [paradasDia, setParadasDia] = useState<Record<string, string[]>>({});
   const [avisos, setAvisos] = useState<string[]>([]);
   const [diaMovil, setDiaMovil] = useState(a.desde);
-  const [accionEnCurso, setAccionEnCurso] = useState<null | 'generar' | 'guardar' | 'publicar'>(null);
+  const [accionEnCurso, setAccionEnCurso] = useState<null | 'generar' | 'guardar' | 'publicar' | 'regla'>(null);
+  const [maxDiasInput, setMaxDiasInput] = useState<number>(5);
+  const [descansoInput, setDescansoInput] = useState<number>(2);
+  const [paradaInput, setParadaInput] = useState<number>(2);
+  const [ahoraMs, setAhoraMs] = useState<number>(() => Date.now());
+  const fechaActualEcuador = hoy();
+
+  const reglas = useMemo(() => normalizarReglasJornada(d?.cooperativa), [d?.cooperativa]);
+
+  useEffect(() => {
+    setMaxDiasInput(reglas.maxDiasTrabajo);
+    setDescansoInput(reglas.diasDescanso);
+    setParadaInput(reglas.diasParada);
+  }, [reglas.maxDiasTrabajo, reglas.diasDescanso, reglas.diasParada, d?.cooperativa.id]);
+
+  // Mantener fechas vigentes desde hoy y refrescar automáticamente al avanzar el reloj o cambiar de día.
+  useEffect(() => {
+    const actual = hoy();
+    if (a.desde < actual) {
+      a.setDesde(actual);
+      if (a.hasta < actual) {
+        a.setHasta(sumarDias(actual, 6));
+      }
+    } else if (a.hasta < a.desde) {
+      a.setHasta(a.desde);
+    }
+  }, [a.desde, a.hasta, a.setDesde, a.setHasta]);
+
+  useEffect(() => {
+    const actualizarVigencia = () => {
+      setAhoraMs(Date.now());
+      const hoyActual = hoy();
+      if (a.desde < hoyActual) {
+        a.setDesde(hoyActual);
+        if (a.hasta < hoyActual) a.setHasta(sumarDias(hoyActual, 6));
+      }
+    };
+    const timer = window.setInterval(() => {
+      actualizarVigencia();
+      void a.cargar();
+    }, 60_000);
+    const alVolver = () => {
+      actualizarVigencia();
+      void a.cargar();
+    };
+    window.addEventListener('focus', alVolver);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', alVolver);
+    };
+  }, [a.desde, a.hasta, a.setDesde, a.setHasta, a.cargar]);
 
   useEffect(() => {
     setBorradorCeldas({});
@@ -68,6 +123,13 @@ export default function HojaRutaGestion() {
     [a.desde, a.hasta],
   );
 
+  const diasSet = useMemo(() => new Set(dias), [dias]);
+
+  const totalBusesCoopActivos = useMemo(
+    () => (d?.buses ?? []).filter((b) => b.activo && b.plano_id).length,
+    [d?.buses],
+  );
+
   const busesGrupo = useMemo(
     () =>
       (d?.buses ?? [])
@@ -76,7 +138,7 @@ export default function HojaRutaGestion() {
     [d?.buses, grupo, esTodos],
   );
 
-  const frecuenciasGrupo = useMemo(
+  const frecuenciasGrupoBase = useMemo(
     () =>
       (d?.frecuencias ?? [])
         .filter((f) => f.activa && (esTodos || !grupo || f.grupos.includes(grupo)))
@@ -87,18 +149,55 @@ export default function HojaRutaGestion() {
   const actualesPorCelda = useMemo(() => {
     const mapa = new Map<string, Viaje>();
     for (const v of d?.viajes ?? []) {
-      if (v.estado !== 'CANCELADO') {
+      if (!['CANCELADO', 'FINALIZADO'].includes(v.estado)) {
         mapa.set(claveCelda(v.fecha, v.frecuencia_id), v);
       }
     }
     return mapa;
   }, [d?.viajes]);
 
+  const esSalidaVencida = (fecha: string, hora: string) => salidaEnMs(fecha, hora) <= ahoraMs;
+
+  // Control estricto de vigencia: excluir frecuencias que ya vencieron en todos los días visibles (salvo viaje EN_RUTA).
+  const frecuenciasGrupo = useMemo(
+    () =>
+      frecuenciasGrupoBase.filter((f) =>
+        dias.some((dia) => {
+          if (!esSalidaVencida(dia, f.hora)) return true;
+          return actualesPorCelda.get(claveCelda(dia, f.id))?.estado === 'EN_RUTA';
+        }),
+      ),
+    [frecuenciasGrupoBase, dias, actualesPorCelda, ahoraMs],
+  );
+
+  // Si en un rango multi-día hoy ya vencieron todas las frecuencias activas, ocultar la columna pasada.
+  const diasVigentes = useMemo(() => {
+    if (dias.length <= 1) return dias;
+    const filtrados = dias.filter((dia) =>
+      frecuenciasGrupo.some(
+        (f) => !esSalidaVencida(dia, f.hora) || actualesPorCelda.get(claveCelda(dia, f.id))?.estado === 'EN_RUTA',
+      ),
+    );
+    return filtrados.length > 0 ? filtrados : dias;
+  }, [dias, frecuenciasGrupo, actualesPorCelda, ahoraMs]);
+
+  useEffect(() => {
+    if (diasVigentes.length > 0 && !diasVigentes.includes(diaMovil)) {
+      setDiaMovil(diasVigentes[0]);
+    }
+  }, [diasVigentes, diaMovil]);
+
   const F = frecuenciasGrupo.length;
   const B = busesGrupo.length;
-  const minimoBuses = F + 2;
-  const cumpleMinimo = Boolean(grupo) && F > 0 && B >= minimoBuses;
-  const numParadas = Math.max(2, B - F);
+  const cupoDiarioCoop = cupoDiarioOperativo(totalBusesCoopActivos, reglas.diasParada);
+  const numParadas = Math.max(reglas.diasParada, Math.max(0, B - F));
+  const minimoRecomendado =
+    F > 0
+      ? Math.max(
+          F + reglas.diasParada,
+          Math.ceil((F * (reglas.maxDiasTrabajo + reglas.diasDescanso)) / reglas.maxDiasTrabajo),
+        )
+      : 0;
 
   function busEnCelda(fecha: string, freqId: string): string {
     const k = claveCelda(fecha, freqId);
@@ -107,30 +206,147 @@ export default function HojaRutaGestion() {
   }
 
   function esPublicado(fecha: string, freqId: string): boolean {
-    return actualesPorCelda.get(claveCelda(fecha, freqId))?.estado === 'PUBLICADO';
+    const st = actualesPorCelda.get(claveCelda(fecha, freqId))?.estado;
+    return st === 'PUBLICADO' || st === 'EN_RUTA';
+  }
+
+  function esCeldaBloqueada(fecha: string, freqId: string, hora: string): boolean {
+    return esPublicado(fecha, freqId) || esSalidaVencida(fecha, hora);
+  }
+
+  // Precomputar fechas trabajadas y estado de jornada O(B * D) en memoria para evitar re-cálculos lentos al renderizar.
+  const { fechasPorBusGlobal, operandoCoopPorDia, estadoBusDiaMap } = useMemo(() => {
+    const fechasMapa = new Map<string, Set<string>>();
+    const operandoMapa = new Map<string, Set<string>>();
+    const agregar = (busId: string, dia: string) => {
+      if (!busId || !dia) return;
+      if (!fechasMapa.has(busId)) fechasMapa.set(busId, new Set());
+      fechasMapa.get(busId)!.add(dia);
+    };
+
+    for (const h of d?.jornadasHistoricas ?? []) {
+      if (!diasSet.has(h.fecha)) agregar(h.bus_id, h.fecha);
+    }
+    for (const v of d?.viajes ?? []) {
+      if (!['CANCELADO'].includes(v.estado) && !diasSet.has(v.fecha)) {
+        agregar(v.bus_id, v.fecha);
+      }
+    }
+
+    const todasFrecuenciasActivas = (d?.frecuencias ?? []).filter((f) => f.activa);
+    for (const dia of dias) {
+      const usadosDia = new Set<string>();
+      operandoMapa.set(dia, usadosDia);
+      for (const f of todasFrecuenciasActivas) {
+        const k = claveCelda(dia, f.id);
+        const busId = k in borradorCeldas ? borradorCeldas[k] : actualesPorCelda.get(k)?.bus_id ?? '';
+        if (busId) {
+          agregar(busId, dia);
+          usadosDia.add(busId);
+        }
+      }
+    }
+
+    const estadoMap = new Map<
+      string,
+      { ok: boolean; rachaPrevia: number; tipo?: 'MAX_TRABAJO' | 'DESCANSO_OBLIGATORIO'; motivo?: string }
+    >();
+    for (const b of busesGrupo) {
+      const fbus = fechasMapa.get(b.id) ?? new Set<string>();
+      for (const dia of diasVigentes) {
+        estadoMap.set(
+          claveBusDia(b.id, dia),
+          busPuedeTrabajarDia(fbus, dia, reglas, `Bus ${b.unidad}`),
+        );
+      }
+    }
+
+    return {
+      fechasPorBusGlobal: fechasMapa,
+      operandoCoopPorDia: operandoMapa,
+      estadoBusDiaMap: estadoMap,
+    };
+  }, [d?.jornadasHistoricas, d?.viajes, d?.frecuencias, dias, diasVigentes, diasSet, borradorCeldas, actualesPorCelda, busesGrupo, reglas]);
+
+  function fechasSinCelda(busId: string, fechaExcluir: string, freqExcluir: string): Set<string> {
+    const base = new Set(fechasPorBusGlobal.get(busId) ?? []);
+    if (!base.has(fechaExcluir)) return base;
+    // Verificar si el bus tiene otra asignación el mismo día fuera de (fechaExcluir, freqExcluir).
+    const otraEseDia = (d?.frecuencias ?? []).some((f) => {
+      if (!f.activa || f.id === freqExcluir) return false;
+      const k = claveCelda(fechaExcluir, f.id);
+      const bid = k in borradorCeldas ? borradorCeldas[k] : actualesPorCelda.get(k)?.bus_id ?? '';
+      return bid === busId;
+    });
+    if (!otraEseDia) base.delete(fechaExcluir);
+    return base;
   }
 
   function paradasDelDia(fecha: string): string[] {
     const usadas = new Set(frecuenciasGrupo.map((f) => busEnCelda(fecha, f.id)).filter(Boolean));
-    const libres = busesGrupo.map((b) => b.id).filter((id) => !usadas.has(id));
-    const ordenPrevio = (paradasDia[fecha] ?? []).filter((id) => !usadas.has(id) && libres.includes(id));
-    const restantes = libres.filter((id) => !ordenPrevio.includes(id));
+    const ordenPrevio = (paradasDia[fecha] ?? []).filter((id) => !usadas.has(id) && busesGrupo.some((b) => b.id === id));
+    const yaEnOrden = new Set(ordenPrevio);
+    const restantes = busesGrupo
+      .filter((b) => !usadas.has(b.id) && !yaEnOrden.has(b.id))
+      .sort((x, y) => {
+        const fx = fechasPorBusGlobal.get(x.id);
+        const fy = fechasPorBusGlobal.get(y.id);
+        let maxX = '';
+        if (fx) for (const dTrab of fx) if (dTrab < fecha && dTrab > maxX) maxX = dTrab;
+        let maxY = '';
+        if (fy) for (const dTrab of fy) if (dTrab < fecha && dTrab > maxY) maxY = dTrab;
+        return maxY.localeCompare(maxX) || x.unidad.localeCompare(y.unidad, 'es', { numeric: true });
+      })
+      .map((b) => b.id);
     return [...ordenPrevio, ...restantes];
   }
 
   function cambiarBusFrecuencia(fecha: string, freqId: string, nuevoBusId: string) {
     a.setError('');
-    if (esPublicado(fecha, freqId)) return;
+    const freq = frecuenciasGrupo.find((x) => x.id === freqId);
+    if (!freq || esCeldaBloqueada(fecha, freqId, freq.hora)) return;
     if (!nuevoBusId && actualesPorCelda.has(claveCelda(fecha, freqId))) return;
     const actualBusId = busEnCelda(fecha, freqId);
     if (actualBusId === nuevoBusId) return;
+
+    if (nuevoBusId) {
+      const bNuevo = busesGrupo.find((b) => b.id === nuevoBusId);
+      const check = busPuedeTrabajarDia(
+        fechasSinCelda(nuevoBusId, fecha, freqId),
+        fecha,
+        reglas,
+        bNuevo ? `Bus ${bNuevo.unidad}` : 'El bus',
+      );
+      if (!check.ok) {
+        a.setError(check.motivo ?? 'El bus no cumple la regla de jornada y descanso.');
+        return;
+      }
+
+      // Validar regla de paradas programadas diarias si esta asignación suma un bus nuevo operando ese día.
+      const operandoHoy = operandoCoopPorDia.get(fecha) ?? new Set<string>();
+      const yaOperabaNuevo = operandoHoy.has(nuevoBusId);
+      const liberariaActual = Boolean(
+        actualBusId &&
+          !(d?.frecuencias ?? []).some((f) => {
+            if (!f.activa || f.id === freqId) return false;
+            return busEnCelda(fecha, f.id) === actualBusId;
+          }),
+      );
+      const deltaOperando = (yaOperabaNuevo ? 0 : 1) - (liberariaActual ? 1 : 0);
+      if (deltaOperando > 0 && operandoHoy.size + deltaOperando > cupoDiarioCoop) {
+        a.setError(
+          `Deben permanecer al menos ${reglas.diasParada} bus(es) en parada programada / respaldo el ${fecha} (máximo ${cupoDiarioCoop} operando).`,
+        );
+        return;
+      }
+    }
 
     const otraFreq = nuevoBusId
       ? frecuenciasGrupo.find((f) => f.id !== freqId && busEnCelda(fecha, f.id) === nuevoBusId)
       : undefined;
 
-    if (otraFreq && esPublicado(fecha, otraFreq.id)) {
-      a.setError('Ese bus ya cubre una salida publicada en esta misma fecha.');
+    if (otraFreq && esCeldaBloqueada(fecha, otraFreq.id, otraFreq.hora)) {
+      a.setError('Ese bus ya cubre una salida publicada o ya iniciada en esta misma fecha.');
       return;
     }
 
@@ -139,6 +355,20 @@ export default function HojaRutaGestion() {
     if (otraFreq && actualesPorCelda.has(claveCelda(fecha, otraFreq.id)) && !reemplazo) {
       a.setError('No hay otro bus disponible para intercambiar en esta fecha.');
       return;
+    }
+
+    if (otraFreq && reemplazo) {
+      const bReemp = busesGrupo.find((b) => b.id === reemplazo);
+      const checkReemp = busPuedeTrabajarDia(
+        fechasSinCelda(reemplazo, fecha, otraFreq.id),
+        fecha,
+        reglas,
+        bReemp ? `Bus ${bReemp.unidad}` : 'El bus de respaldo',
+      );
+      if (!checkReemp.ok) {
+        a.setError(checkReemp.motivo ?? 'El bus de intercambio está en descanso obligatorio.');
+        return;
+      }
     }
 
     setBorradorCeldas((prev) => {
@@ -178,8 +408,8 @@ export default function HojaRutaGestion() {
       : undefined;
 
     if (freqConNuevoBus) {
-      if (esPublicado(fecha, freqConNuevoBus.id)) {
-        a.setError('No puedes mover a parada un bus con salida ya publicada ese día.');
+      if (esCeldaBloqueada(fecha, freqConNuevoBus.id, freqConNuevoBus.hora)) {
+        a.setError('No puedes mover a parada un bus con salida publicada o ya iniciada ese día.');
         return;
       }
       const reemplazo =
@@ -187,6 +417,19 @@ export default function HojaRutaGestion() {
       if (actualesPorCelda.has(claveCelda(fecha, freqConNuevoBus.id)) && !reemplazo) {
         a.setError('No hay un bus disponible para reemplazar la salida en borrador.');
         return;
+      }
+      if (reemplazo) {
+        const bReemp = busesGrupo.find((b) => b.id === reemplazo);
+        const checkReemp = busPuedeTrabajarDia(
+          fechasSinCelda(reemplazo, fecha, freqConNuevoBus.id),
+          fecha,
+          reglas,
+          bReemp ? `Bus ${bReemp.unidad}` : 'El bus de respaldo',
+        );
+        if (!checkReemp.ok) {
+          a.setError(checkReemp.motivo ?? 'El bus de respaldo está en descanso obligatorio.');
+          return;
+        }
       }
       setBorradorCeldas((prev) => ({
         ...prev,
@@ -213,11 +456,12 @@ export default function HojaRutaGestion() {
 
   const cambiosPendientes = useMemo(() => {
     const lista: Asignacion[] = [];
-    for (const fecha of dias) {
+    for (const fecha of diasVigentes) {
       for (const f of frecuenciasGrupo) {
+        if (esSalidaVencida(fecha, f.hora)) continue;
         const k = claveCelda(fecha, f.id);
         const saved = actualesPorCelda.get(k);
-        if (saved?.estado === 'PUBLICADO') continue;
+        if (saved?.estado === 'PUBLICADO' || saved?.estado === 'EN_RUTA') continue;
         const buscado = k in borradorCeldas ? borradorCeldas[k] : saved?.bus_id ?? '';
         if (!buscado) continue;
         if (!saved || buscado !== saved.bus_id) {
@@ -233,18 +477,55 @@ export default function HojaRutaGestion() {
       }
     }
     return lista;
-  }, [dias, frecuenciasGrupo, actualesPorCelda, borradorCeldas]);
+  }, [diasVigentes, frecuenciasGrupo, actualesPorCelda, borradorCeldas, ahoraMs]);
 
   const borradoresGrupo = useMemo(
     () =>
       (d?.viajes ?? []).filter(
         (v) =>
           v.estado === 'BORRADOR' &&
+          Date.parse(v.salida) > ahoraMs &&
           frecuenciasGrupo.some((f) => f.id === v.frecuencia_id) &&
           (esTodos || !grupo || d?.buses.find((b) => b.id === v.bus_id)?.grupo_id === grupo),
       ),
-    [d?.viajes, d?.buses, frecuenciasGrupo, grupo, esTodos],
+    [d?.viajes, d?.buses, frecuenciasGrupo, grupo, esTodos, ahoraMs],
   );
+
+  async function guardarReglaJornada() {
+    if (!d || accionEnCurso) return;
+    const maxDiasTrabajo = Math.max(1, Math.min(30, Math.round(Number(maxDiasInput) || 5)));
+    const diasDescanso = Math.max(0, Math.min(14, Math.round(Number(descansoInput) || 0)));
+    const diasParada = Math.max(0, Math.min(14, Math.round(Number(paradaInput) || 0)));
+    setAccionEnCurso('regla');
+    a.setError('');
+    a.setMensaje('');
+    try {
+      const r = await guardarOperacion<{
+        max_dias_trabajo_continuo: number;
+        dias_descanso_obligatorio: number;
+        dias_parada_programada: number;
+        mensaje: string;
+      }>('reglas-jornada', d.cooperativa.id, { maxDiasTrabajo, diasDescanso, diasParada }, 'PUT');
+      a.setDatos((prev) =>
+        prev
+          ? {
+              ...prev,
+              cooperativa: {
+                ...prev.cooperativa,
+                max_dias_trabajo_continuo: r.max_dias_trabajo_continuo,
+                dias_descanso_obligatorio: r.dias_descanso_obligatorio,
+                dias_parada_programada: r.dias_parada_programada,
+              },
+            }
+          : prev,
+      );
+      a.setMensaje(r.mensaje);
+    } catch (e) {
+      a.setError(e instanceof Error ? e.message : 'No se pudo actualizar la regla de jornada.');
+    } finally {
+      setAccionEnCurso(null);
+    }
+  }
 
   async function generar() {
     if (!d || !grupo || accionEnCurso) return;
@@ -256,7 +537,17 @@ export default function HojaRutaGestion() {
         propuestas: Asignacion[];
         avisos: string[];
         paradasPorDia?: Record<string, string[]>;
-      }>('propuestas', d.cooperativa.id, { desde: a.desde, hasta: a.hasta, grupoId: grupo }, 'POST');
+      }>(
+        'propuestas',
+        d.cooperativa.id,
+        {
+          desde: a.desde,
+          hasta: a.hasta,
+          grupoId: esTodos ? null : grupo,
+          permitirMezclaGrupos: esTodos,
+        },
+        'POST',
+      );
 
       setBorradorCeldas((prev) => {
         const next = { ...prev };
@@ -272,7 +563,7 @@ export default function HojaRutaGestion() {
       setAvisos(r.avisos ?? []);
       a.setMensaje(
         r.propuestas.length
-          ? `${r.propuestas.length} asignaciones generadas en la matriz. Revisa o ajusta y guarda el borrador.`
+          ? `${r.propuestas.length} asignaciones generadas con rotación escalonada (${reglas.maxDiasTrabajo}d trabajo · ${reglas.diasDescanso}d descanso · ${reglas.diasParada} parada(s)).`
           : 'Matriz actualizada con la planificación existente.',
       );
     } catch (e) {
@@ -292,7 +583,6 @@ export default function HojaRutaGestion() {
     a.setError('');
     a.setMensaje('');
 
-    // Actualización optimista inmediata en la matriz sin esperar respuesta completa de red.
     a.setDatos((prev) => {
       if (!prev) return prev;
       const viajesSiguientes = [...prev.viajes];
@@ -392,7 +682,6 @@ export default function HojaRutaGestion() {
     a.setError('');
     a.setMensaje('');
 
-    // Actualización optimista: refleja al instante el estado Publicada.
     a.setDatos((prev) =>
       prev
         ? {
@@ -439,15 +728,34 @@ export default function HojaRutaGestion() {
     return esTodos && gNombre ? `Bus ${b.unidad} · ${b.placa} (${gNombre})` : `Bus ${b.unidad} · ${b.placa}`;
   };
 
+  const puedeGenerar = Boolean(d && grupo && F > 0 && B > 0 && d.permisos.operacion);
+  const reglaCambiada =
+    maxDiasInput !== reglas.maxDiasTrabajo ||
+    descansoInput !== reglas.diasDescanso ||
+    paradaInput !== reglas.diasParada;
+
   return (
     <section className="space-y-3 py-4 text-blue-900">
       <Titulo
         titulo="Hoja de ruta"
-        descripcion="Asigna los buses por día con rotación y paradas obligatorias, por grupo individual o combinando toda la flota."
+        descripcion="Matriz escalonada vigente desde hoy con rotación automática, descanso obligatorio y paradas programadas configurables."
       >
         <SelectorAmbito a={a} />
       </Titulo>
       <Mensajes a={a} />
+      {a.error && a.error.toLowerCase().includes('tarifa') && d && (
+        <Aviso tipo="alerta">
+          <p>
+            Cada frecuencia necesita tarifa de ruta completa activa para el grupo del bus asignado y sus clases de asiento (Normal / VIP).{' '}
+            <Link
+              to={`/cooperativa/configuracion/tarifas?cooperativaId=${encodeURIComponent(d.cooperativa.id)}`}
+              className="font-semibold underline underline-offset-2"
+            >
+              Ir a Configuración → Tarifas →
+            </Link>
+          </p>
+        </Aviso>
+      )}
 
       <div className="grid items-end gap-3 rounded-lg border border-blue-100 bg-white p-3 sm:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1fr_auto]">
         <Campo nombre="Grupo de buses">
@@ -470,14 +778,30 @@ export default function HojaRutaGestion() {
           </select>
         </Campo>
         <Campo nombre="Desde">
-          <input type="date" className={campo} value={a.desde} onChange={(e) => a.setDesde(e.target.value)} />
+          <input
+            type="date"
+            min={fechaActualEcuador}
+            className={campo}
+            value={a.desde}
+            onChange={(e) => {
+              const v = e.target.value < fechaActualEcuador ? fechaActualEcuador : e.target.value;
+              a.setDesde(v);
+              if (a.hasta < v) a.setHasta(v);
+            }}
+          />
         </Campo>
         <Campo nombre="Hasta">
-          <input type="date" className={campo} value={a.hasta} onChange={(e) => a.setHasta(e.target.value)} />
+          <input
+            type="date"
+            min={a.desde}
+            className={campo}
+            value={a.hasta}
+            onChange={(e) => a.setHasta(e.target.value < a.desde ? a.desde : e.target.value)}
+          />
         </Campo>
         <button
           type="button"
-          disabled={!d || accionEnCurso !== null || !d.permisos.operacion || !cumpleMinimo}
+          disabled={!puedeGenerar || accionEnCurso !== null}
           className={primario + ' min-h-9'}
           onClick={() => void generar()}
         >
@@ -486,46 +810,110 @@ export default function HojaRutaGestion() {
         </button>
       </div>
 
+      {d && (
+        <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-blue-100 bg-sky-50/50 p-3">
+          <div className="min-w-60 max-w-xl">
+            <p className="text-sm font-semibold text-[#1002b4]">Regla de rotación, descanso y paradas programadas</p>
+            <p className="text-xs text-blue-800">
+              Por defecto: máximo <strong>5 días</strong> de trabajo continuo, <strong>2 días</strong> de descanso obligatorio y{' '}
+              <strong>2 días de parada</strong> (buses en respaldo por día). Se aplica al generar y al asignar manualmente.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-end gap-3">
+            <Campo nombre="Máx. días trabajo">
+              <input
+                type="number"
+                min={1}
+                max={30}
+                className={campo + ' w-24'}
+                disabled={!d.permisos.operacion || accionEnCurso !== null}
+                value={maxDiasInput}
+                onChange={(e) => setMaxDiasInput(Number(e.target.value))}
+              />
+            </Campo>
+            <Campo nombre="Días descanso">
+              <input
+                type="number"
+                min={0}
+                max={14}
+                className={campo + ' w-24'}
+                disabled={!d.permisos.operacion || accionEnCurso !== null}
+                value={descansoInput}
+                onChange={(e) => setDescansoInput(Number(e.target.value))}
+              />
+            </Campo>
+            <Campo nombre="Días de parada">
+              <input
+                type="number"
+                min={0}
+                max={14}
+                className={campo + ' w-24'}
+                disabled={!d.permisos.operacion || accionEnCurso !== null}
+                value={paradaInput}
+                onChange={(e) => setParadaInput(Number(e.target.value))}
+              />
+            </Campo>
+            <button
+              type="button"
+              className={boton}
+              disabled={!d.permisos.operacion || !reglaCambiada || accionEnCurso !== null}
+              onClick={() => void guardarReglaJornada()}
+            >
+              <Icono nombre="guardar" />
+              {accionEnCurso === 'regla' ? 'Guardando…' : 'Guardar regla'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {esTodos && d && F > 0 && B > 0 && (
         <Aviso tipo="info">
           <p>
-            Modo <strong>TODOS</strong> activo: puedes combinar y rotar buses <strong>Mixtos, VIP y Normales</strong> dentro de la misma planificación.
+            Modo <strong>TODOS</strong> activo: puedes combinar y rotar buses <strong>Mixtos, VIP y Normales</strong> dentro de la matriz escalonada (regla activa: <strong>{reglas.maxDiasTrabajo}d</strong> trabajo / <strong>{reglas.diasDescanso}d</strong> descanso / <strong>{reglas.diasParada}</strong> en parada).
           </p>
         </Aviso>
       )}
 
-      {d && grupo && !cumpleMinimo && (
+      {d && grupo && (F === 0 || B === 0) && (
         <Aviso tipo="alerta">
-          {F === 0 ? (
-            <p>
-              {esTodos
-                ? 'La cooperativa no tiene frecuencias activas todavía.'
-                : 'El grupo seleccionado no tiene frecuencias activas. Selecciona «TODOS» o asigna al menos una frecuencia al grupo primero.'}
-            </p>
-          ) : (
-            <p>
-              Se necesitan al menos <strong>{minimoBuses} buses activos con plano</strong>{' '}
-              {esTodos ? 'en la flota completa' : 'para este grupo'} ({F}{' '}
-              {F === 1 ? 'frecuencia activa' : 'frecuencias activas'} + mínimo 2 paradas obligatorias). Actualmente cuenta con{' '}
-              <strong>{B}</strong>.
-            </p>
-          )}
+          <p>
+            {F === 0
+              ? frecuenciasGrupoBase.length > 0
+                ? 'Las frecuencias de las fechas seleccionadas ya cumplieron su horario de hoy. Amplía «Hasta» o crea nuevas frecuencias.'
+                : esTodos
+                  ? 'La cooperativa no tiene frecuencias activas todavía.'
+                  : 'El grupo seleccionado no tiene frecuencias activas. Selecciona «TODOS» o asigna al menos una frecuencia al grupo primero.'
+              : 'No hay buses activos con plano de asientos publicado en esta selección.'}
+          </p>
+        </Aviso>
+      )}
+
+      {d && F > 0 && B > 0 && B < minimoRecomendado && (
+        <Aviso tipo="alerta">
+          <p>
+            Para cubrir las <strong>{F}</strong> {F === 1 ? 'frecuencia vigente' : 'frecuencias vigentes'} de forma continua respetando{' '}
+            <strong>{reglas.maxDiasTrabajo} días seguidos</strong>, <strong>{reglas.diasDescanso} de descanso</strong> y{' '}
+            <strong>{reglas.diasParada} parada(s)</strong> diarias, se recomiendan al menos{' '}
+            <strong>{minimoRecomendado} buses activos con plano</strong> (actualmente hay <strong>{B}</strong>). Las franjas sin cupo respetarán la parada programada.
+          </p>
         </Aviso>
       )}
 
       {d && (
         <fieldset disabled={accionEnCurso === 'generar' || !d.permisos.operacion} className="min-w-0 space-y-3">
           <Caja
-            titulo="Matriz de asignación (Frecuencias + Paradas × Fechas)"
+            titulo="Matriz de asignación vigente (Frecuencias + Paradas × Fechas)"
             icono="calendario"
             accion={
               <span className="text-xs text-slate-600">
-                Buses: <strong>{B}</strong> · Frecuencias: <strong>{F}</strong> · Paradas/día: <strong>{numParadas}</strong>
+                Buses: <strong>{B}</strong> · Frecuencias vigentes: <strong>{F}</strong> · Paradas/día: <strong>{numParadas}</strong>
               </span>
             }
           >
             {F === 0 ? (
-              <p className="p-3 text-sm text-slate-600">No hay frecuencias activas para mostrar en la matriz.</p>
+              <p className="p-3 text-sm text-slate-600">
+                No hay frecuencias vigentes pendientes en este intervalo.
+              </p>
             ) : (
               <>
                 <div className="hidden overflow-x-auto md:block">
@@ -533,7 +921,7 @@ export default function HojaRutaGestion() {
                     <thead className="bg-blue-50">
                       <tr>
                         <th className="min-w-52 p-2.5">Frecuencia / Parada</th>
-                        {dias.map((dia) => (
+                        {diasVigentes.map((dia) => (
                           <th key={dia} className="min-w-44 border-l border-blue-100 p-2.5 text-center capitalize">
                             {etiqueta(dia)}
                           </th>
@@ -554,15 +942,28 @@ export default function HojaRutaGestion() {
                               </span>
                             )}
                           </th>
-                          {dias.map((dia) => {
+                          {diasVigentes.map((dia) => {
                             const busSel = busEnCelda(dia, f.id);
-                            const publicado = esPublicado(dia, f.id);
                             const guardado = actualesPorCelda.get(claveCelda(dia, f.id));
+                            const publicado = esPublicado(dia, f.id);
+                            const vencida = esSalidaVencida(dia, f.hora);
+                            const bloqueada = publicado || vencida || B === 0;
+
+                            if (vencida && guardado?.estado !== 'EN_RUTA') {
+                              return (
+                                <td key={dia} className="border-l border-blue-50 bg-slate-50/70 p-2 text-center align-middle">
+                                  <span className="inline-flex items-center rounded-full bg-slate-200/80 px-2.5 py-1 text-[11px] font-medium text-slate-600">
+                                    Horario cumplido
+                                  </span>
+                                </td>
+                              );
+                            }
+
                             return (
                               <td key={dia} className="border-l border-blue-50 p-1.5 align-middle">
                                 <select
                                   aria-label={`${f.codigo} ${dia}`}
-                                  disabled={publicado || B === 0}
+                                  disabled={bloqueada}
                                   className={
                                     campo +
                                     (publicado
@@ -577,17 +978,34 @@ export default function HojaRutaGestion() {
                                   onChange={(e) => cambiarBusFrecuencia(dia, f.id, e.target.value)}
                                 >
                                   {!guardado && <option value="">Sin asignar…</option>}
-                                  {busesGrupo.map((b) => (
-                                    <option key={b.id} value={b.id}>
-                                      {labelBus(b.id)}
-                                    </option>
-                                  ))}
+                                  {busesGrupo.map((b) => {
+                                    const base = labelBus(b.id);
+                                    const infoDia = estadoBusDiaMap.get(claveBusDia(b.id, dia));
+                                    const deshabilitar = Boolean(infoDia && !infoDia.ok && b.id !== busSel);
+                                    const textoOpt =
+                                      b.id === busSel || !infoDia
+                                        ? base
+                                        : !infoDia.ok
+                                          ? `${base} — ${infoDia.tipo === 'MAX_TRABAJO' ? `Máx. ${reglas.maxDiasTrabajo}d` : 'Descanso obligatorio'}`
+                                          : infoDia.rachaPrevia > 0
+                                            ? `${base} (${infoDia.rachaPrevia}/${reglas.maxDiasTrabajo} d)`
+                                            : base;
+                                    return (
+                                      <option key={b.id} value={b.id} disabled={deshabilitar}>
+                                        {textoOpt}
+                                      </option>
+                                    );
+                                  })}
                                 </select>
-                                {publicado && (
+                                {guardado?.estado === 'EN_RUTA' ? (
+                                  <span className="mt-1 block text-center text-[11px] font-semibold text-blue-700">
+                                    En ruta
+                                  </span>
+                                ) : publicado ? (
                                   <span className="mt-1 block text-center text-[11px] font-semibold text-green-700">
                                     Publicada
                                   </span>
-                                )}
+                                ) : null}
                               </td>
                             );
                           })}
@@ -605,7 +1023,7 @@ export default function HojaRutaGestion() {
                               Bus en descanso / respaldo
                             </span>
                           </th>
-                          {dias.map((dia) => {
+                          {diasVigentes.map((dia) => {
                             const stops = paradasDelDia(dia);
                             const busStop = stops[idx] ?? '';
                             return (
@@ -635,7 +1053,7 @@ export default function HojaRutaGestion() {
 
                 <div className="space-y-3 md:hidden">
                   <div className="flex gap-1.5 overflow-x-auto pb-1">
-                    {dias.map((dia) => (
+                    {diasVigentes.map((dia) => (
                       <button
                         key={dia}
                         type="button"
@@ -652,27 +1070,50 @@ export default function HojaRutaGestion() {
 
                   {frecuenciasGrupo.map((f) => {
                     const busSel = busEnCelda(diaMovil, f.id);
+                    const guardado = actualesPorCelda.get(claveCelda(diaMovil, f.id));
                     const publicado = esPublicado(diaMovil, f.id);
+                    const vencida = esSalidaVencida(diaMovil, f.hora);
                     return (
                       <div key={f.id} className="rounded-md border border-blue-100 p-2.5">
-                        <strong className="text-sm text-[#1002b4]">
-                          {f.codigo} · {f.hora}
-                        </strong>
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="text-sm text-[#1002b4]">
+                            {f.codigo} · {f.hora}
+                          </strong>
+                          {guardado ? (
+                            <Estado valor={guardado.estado} />
+                          ) : vencida ? (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+                              Cumplida
+                            </span>
+                          ) : null}
+                        </div>
                         <p className="mb-1.5 text-xs text-slate-600">{f.ruta}</p>
-                        <select
-                          aria-label={`${f.codigo} ${diaMovil}`}
-                          disabled={publicado || B === 0}
-                          className={campo}
-                          value={busSel}
-                          onChange={(e) => cambiarBusFrecuencia(diaMovil, f.id, e.target.value)}
-                        >
-                          {!actualesPorCelda.has(claveCelda(diaMovil, f.id)) && <option value="">Sin asignar…</option>}
-                          {busesGrupo.map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {labelBus(b.id)}
-                            </option>
-                          ))}
-                        </select>
+                        {!(vencida && guardado?.estado !== 'EN_RUTA') && (
+                          <select
+                            aria-label={`${f.codigo} ${diaMovil}`}
+                            disabled={publicado || vencida || B === 0}
+                            className={campo}
+                            value={busSel}
+                            onChange={(e) => cambiarBusFrecuencia(diaMovil, f.id, e.target.value)}
+                          >
+                            {!guardado && <option value="">Sin asignar…</option>}
+                            {busesGrupo.map((b) => {
+                              const base = labelBus(b.id);
+                              const infoDia = estadoBusDiaMap.get(claveBusDia(b.id, diaMovil));
+                              return (
+                                <option
+                                  key={b.id}
+                                  value={b.id}
+                                  disabled={Boolean(infoDia && !infoDia.ok && b.id !== busSel)}
+                                >
+                                  {infoDia && !infoDia.ok && b.id !== busSel
+                                    ? `${base} — ${infoDia.tipo === 'MAX_TRABAJO' ? `Máx. ${reglas.maxDiasTrabajo}d` : 'Descanso'}`
+                                    : base}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        )}
                       </div>
                     );
                   })}
@@ -723,10 +1164,10 @@ export default function HojaRutaGestion() {
                 </strong>
                 <p className="text-xs">
                   {accionEnCurso === 'guardar'
-                    ? 'Sincronizando borrador en lote con el servidor…'
+                    ? 'Guardando en lote…'
                     : accionEnCurso === 'publicar'
                       ? 'Publicando salidas en lote…'
-                      : 'Cambiar un bus dentro del mismo día intercambia su turno sin alterar los demás días.'}
+                      : `Turnos validados: máx. ${reglas.maxDiasTrabajo}d trabajo · ${reglas.diasDescanso}d descanso · ${reglas.diasParada} parada(s).`}
                 </p>
               </div>
             </div>
@@ -751,6 +1192,44 @@ export default function HojaRutaGestion() {
               </button>
             </div>
           </div>
+
+          {d.viajesHistorial && d.viajesHistorial.length > 0 && (
+            <details className="rounded-lg border border-slate-200 bg-white p-3">
+              <summary className="cursor-pointer text-sm font-semibold text-slate-700">
+                Historial reciente de salidas cumplidas ({d.viajesHistorial.length}) — ya retiradas de la hoja de ruta activa
+              </summary>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="p-2">Fecha</th>
+                      <th className="p-2">Hora</th>
+                      <th className="p-2">Frecuencia</th>
+                      <th className="p-2">Unidad</th>
+                      <th className="p-2">Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {d.viajesHistorial.map((h) => {
+                      const f = d.frecuencias.find((x) => x.id === h.frecuencia_id);
+                      const b = d.buses.find((x) => x.id === h.bus_id);
+                      return (
+                        <tr key={h.id} className="border-t border-slate-100">
+                          <td className="p-2">{h.fecha}</td>
+                          <td className="p-2 font-semibold">{h.hora}</td>
+                          <td className="p-2">{f ? `${f.codigo} · ${f.ruta}` : 'Frecuencia'}</td>
+                          <td className="p-2">{b ? `Bus ${b.unidad} · ${b.placa}` : h.bus_id}</td>
+                          <td className="p-2">
+                            <Estado valor={h.estado} />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
         </fieldset>
       )}
     </section>

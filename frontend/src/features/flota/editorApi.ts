@@ -29,6 +29,7 @@ export interface GrupoCooperativa {
   nombre: string;
   descripcion: string;
   activo: boolean;
+  ambito?: 'INTERPROVINCIAL' | 'URBANA' | 'RURAL';
   buses?: number;
   frecuencias?: number;
 }

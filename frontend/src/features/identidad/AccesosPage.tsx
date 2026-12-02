@@ -125,7 +125,7 @@ export default function AccesosPage(){
               </div>
               <Fila nombre="Documento"><input className={campo} value={usuario.documento} readOnly/></Fila>
               <Fila nombre="Correo"><input className={campo} value={usuario.email} readOnly/></Fila>
-              <Fila nombre="Teléfono / WhatsApp"><input className={campo} value={usuario.telefono??''} onChange={e=>setUsuario({...usuario,telefono:e.target.value})}/></Fila>
+              <Fila nombre="Teléfono"><input className={campo} value={usuario.telefono??''} onChange={e=>setUsuario({...usuario,telefono:e.target.value})}/></Fila>
               <Fila nombre="Rol">
                 <select className={campo} disabled={usuario.id===d.actor} value={asignacion.rol} onChange={e=>setAsignacion({...asignacion,rol:e.target.value})}>
                   {d.roles.map(r=><option key={r.codigo} value={r.codigo}>{r.nombre}</option>)}

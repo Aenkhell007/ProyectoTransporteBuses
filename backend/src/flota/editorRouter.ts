@@ -7,6 +7,7 @@ import { conSesion } from '../sesion';
 import { uuid } from '../pagos/validacion';
 import { origenPermitido } from '../origen';
 import { ErrorEditor, exigir, validarBus, validarGlobal, validarIdentidad } from './validacionEditor';
+import { invalidarCacheCatalogos } from '../compra/router';
 
 function sesion<T>(req: Request, fn: (db: PoolClient) => Promise<T>) {
   const t = req.cookies?.transporte_sesion;
@@ -47,33 +48,41 @@ async function prepararImagen(archivo: any, categoria: 'LOGO' | 'FOTO_BUS') {
   exigir(buffer.length > 0 && buffer.length <= 5 * 1024 * 1024, 'La imagen supera el tamaño permitido (máximo 5 MB).');
   // No se aceptan SVG en el servidor: el navegador los convierte a PNG.
   let contenido: Buffer;
-  const maxDim = categoria === 'LOGO' ? 1024 : 2048;
+  let mime = 'image/png';
+  const maxDim = categoria === 'LOGO' ? 512 : 1280;
   try {
     const meta = await sharp(buffer, { limitInputPixels: 8192 * 8192 }).metadata();
     exigir(['png', 'jpeg', 'webp'].includes(meta.format ?? '') && !meta.pages, 'Usa una imagen estática PNG, JPG o WebP.');
-    contenido = await sharp(buffer, { limitInputPixels: 8192 * 8192 }).rotate().resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true }).png({ compressionLevel: 9 }).toBuffer();
+    const pipeline = sharp(buffer, { limitInputPixels: 8192 * 8192 }).rotate().resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true });
+    if (categoria === 'FOTO_BUS') {
+      contenido = await pipeline.webp({ quality: 82 }).toBuffer();
+      mime = 'image/webp';
+    } else {
+      contenido = await pipeline.png({ compressionLevel: 9 }).toBuffer();
+    }
   } catch { throw new ErrorEditor(422, 'No se pudo validar la imagen. Usa PNG, JPG o WebP estático.'); }
   exigir(contenido.length <= 5 * 1024 * 1024, 'La imagen procesada es demasiado grande.');
   return {
     id: randomUUID(),
     contenido,
+    mime,
     sha256: createHash('sha256').update(contenido).digest('hex'),
   };
 }
 async function imagen(db: PoolClient, coop: string, archivo: any, categoria: 'LOGO' | 'FOTO_BUS') {
   const prep = await prepararImagen(archivo, categoria);
   await db.query(`INSERT INTO transporte.archivos(id,propietario_id,cooperativa_id,categoria,ruta_privada,mime,bytes,sha256,validado_servidor)
-    VALUES($1,transporte.actor(),$2,$3,$4,'image/png',$5,$6,true)`, [prep.id, coop, categoria, `flota-db/${prep.id}`, prep.contenido.length, prep.sha256]);
+    VALUES($1,transporte.actor(),$2,$3,$4,$5,$6,$7,true)`, [prep.id, coop, categoria, `flota-db/${prep.id}`, prep.mime, prep.contenido.length, prep.sha256]);
   await db.query('INSERT INTO transporte.flota_imagen_contenidos(archivo_id,contenido) VALUES($1,$2)', [prep.id, prep.contenido]);
   return prep.id;
 }
 
 editorRouter.get('/imagenes/:id', async (req, res, next) => {
   try {
-    const r = await sesionEditor(req, async db => (await db.query(`SELECT i.contenido FROM transporte.flota_imagen_contenidos i
+    const r = await sesionEditor(req, async db => (await db.query(`SELECT i.contenido, a.mime FROM transporte.flota_imagen_contenidos i
       JOIN transporte.archivos a ON a.id=i.archivo_id WHERE i.archivo_id=$1 AND a.categoria IN('LOGO','FOTO_BUS')`, [uuid(req.params.id)])).rows[0]);
     if (!r) throw new ErrorEditor(404, 'Imagen no disponible.');
-    res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }).send(r.contenido);
+    res.set({ 'Content-Type': r.mime || 'image/png', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }).send(r.contenido);
   } catch (e) { next(e); }
 });
 
@@ -154,6 +163,7 @@ editorRouter.put('/identidad', async (req, res, next) => {
     }
     await db.query(`UPDATE transporte.config_cooperativa SET lema=$2,color_primario=$3,color_secundario=$4,color_texto=$5,soporte_email=$6,telefono=$7,whatsapp=$8,direccion=$9,facebook_url=$10,instagram_url=$11,
       logo_archivo_id=COALESCE($12,logo_archivo_id),version=version+1,updated_at=now() WHERE cooperativa_id=$1`, [c,d.lema,d.primario,d.secundario,d.texto,d.email,d.telefono,d.whatsapp,d.direccion,d.facebook,d.instagram,logo]);
+    invalidarCacheCatalogos();
     return identidad(db, c);
   })); } catch (e) { next(e); }
 });
@@ -345,9 +355,9 @@ editorRouter.put('/buses',async(req,res,next)=>{
       if(fotosPreparadas.length){
         await db.query(
           `INSERT INTO transporte.archivos(id,propietario_id,cooperativa_id,categoria,ruta_privada,mime,bytes,sha256,validado_servidor)
-           SELECT u.id,transporte.actor(),$1,'FOTO_BUS','flota-db/'||u.id,'image/png',u.bytes,u.sha256,true
-           FROM unnest($2::uuid[],$3::int[],$4::text[]) AS u(id,bytes,sha256)`,
-          [c, fotosPreparadas.map(f=>f.id), fotosPreparadas.map(f=>f.contenido.length), fotosPreparadas.map(f=>f.sha256)],
+           SELECT u.id,transporte.actor(),$1,'FOTO_BUS','flota-db/'||u.id,u.mime,u.bytes,u.sha256,true
+           FROM unnest($2::uuid[],$3::text[],$4::int[],$5::text[]) AS u(id,mime,bytes,sha256)`,
+          [c, fotosPreparadas.map(f=>f.id), fotosPreparadas.map(f=>f.mime), fotosPreparadas.map(f=>f.contenido.length), fotosPreparadas.map(f=>f.sha256)],
         );
         await db.query(
           `INSERT INTO transporte.flota_imagen_contenidos(archivo_id,contenido)
@@ -362,6 +372,7 @@ editorRouter.put('/buses',async(req,res,next)=>{
           [c,id,ids],
         );
       }
+      invalidarCacheCatalogos();
       return detalleBus(db,c,id);
     }));
   }catch(e){next(e);}
@@ -418,6 +429,7 @@ editorRouter.get('/grupos', async (req, res, next) => {
       const c = await cooperativa(db, 'flota.admin', req.query.cooperativaId);
       const grupos = (await db.query(`
         SELECT g.id, g.nombre, coalesce(g.descripcion,'') descripcion, g.activo,
+          coalesce(g.ambito,'INTERPROVINCIAL') ambito,
           (SELECT count(*)::int FROM transporte.buses b WHERE b.grupo_id=g.id) buses,
           (SELECT count(*)::int FROM transporte.frecuencia_grupo fg WHERE fg.grupo_id=g.id) frecuencias
         FROM transporte.grupos_bus g WHERE g.cooperativa_id=$1 ORDER BY g.nombre`, [c])).rows;
@@ -433,9 +445,11 @@ editorRouter.post('/grupos', async (req, res, next) => {
       const nombre = textoGrupo(req.body?.nombre, 'Nombre del grupo', 100);
       const descripcion = textoGrupo(req.body?.descripcion ?? '', 'Descripción', 500, false);
       const activo = typeof req.body?.activo === 'boolean' ? req.body.activo : true;
+      const ambitoGrupo = typeof req.body?.ambito === 'string' ? req.body.ambito.trim().toUpperCase() : 'INTERPROVINCIAL';
+      exigir(['INTERPROVINCIAL', 'URBANA', 'RURAL'].includes(ambitoGrupo), 'Ámbito de grupo inválido.');
       const r = (await db.query(
-        'INSERT INTO transporte.grupos_bus(cooperativa_id,nombre,descripcion,activo) VALUES($1,$2,$3,$4) RETURNING id,nombre,coalesce(descripcion,\'\') descripcion,activo',
-        [c, nombre, descripcion || null, activo]
+        'INSERT INTO transporte.grupos_bus(cooperativa_id,nombre,descripcion,activo,ambito) VALUES($1,$2,$3,$4,$5) RETURNING id,nombre,coalesce(descripcion,\'\') descripcion,activo,ambito',
+        [c, nombre, descripcion || null, activo, ambitoGrupo]
       )).rows[0];
       return { grupo: { ...r, buses: 0, frecuencias: 0 }, mensaje: 'Grupo creado.' };
     }));
@@ -450,11 +464,14 @@ editorRouter.put('/grupos/:id', async (req, res, next) => {
       const nombre = textoGrupo(req.body?.nombre, 'Nombre del grupo', 100);
       const descripcion = textoGrupo(req.body?.descripcion ?? '', 'Descripción', 500, false);
       const activo = typeof req.body?.activo === 'boolean' ? req.body.activo : true;
+      const ambitoGrupo = typeof req.body?.ambito === 'string' ? req.body.ambito.trim().toUpperCase() : 'INTERPROVINCIAL';
+      exigir(['INTERPROVINCIAL', 'URBANA', 'RURAL'].includes(ambitoGrupo), 'Ámbito de grupo inválido.');
       const r = (await db.query(
-        'UPDATE transporte.grupos_bus SET nombre=$1,descripcion=$2,activo=$3,updated_at=now() WHERE id=$4 AND cooperativa_id=$5 RETURNING id,nombre,coalesce(descripcion,\'\') descripcion,activo',
-        [nombre, descripcion || null, activo, id, c]
+        'UPDATE transporte.grupos_bus SET nombre=$1,descripcion=$2,activo=$3,ambito=$4,updated_at=now() WHERE id=$5 AND cooperativa_id=$6 RETURNING id,nombre,coalesce(descripcion,\'\') descripcion,activo,ambito',
+        [nombre, descripcion || null, activo, ambitoGrupo, id, c]
       )).rows[0];
       if (!r) throw new ErrorEditor(404, 'Grupo no disponible.');
+      invalidarCacheCatalogos();
       return { grupo: r, mensaje: 'Grupo actualizado.' };
     }));
   } catch (e) { next(e); }

@@ -6,6 +6,7 @@ import PaymentLayout from "../../components/pagos/PaymentLayout";
 import BankAccountDetails from "../../components/pagos/BankAccountDetails";
 import ProofUploader from "../../components/pagos/ProofUploader";
 import type { ComprobanteLocal } from "../../features/pagos/validarComprobante";
+import { formatoComprobantePermitido } from "../../features/pagos/validarComprobante";
 import EstadoConsultaPago from "../../components/pagos/EstadoConsultaPago";
 import { pagosApi, enlacePago } from "../../features/pagos/pagosApi";
 
@@ -27,6 +28,7 @@ export default function SubirComprobante() {
   const [confirmado, setConfirmado] = useState(false);
   const [validando, setValidando] = useState(false),
     [enviando, setEnviando] = useState(false),
+    [reintentando, setReintentando] = useState(false),
     [error, setError] = useState("");
   const bloqueo = useRef(false);
   useEffect(() => {
@@ -57,7 +59,7 @@ export default function SubirComprobante() {
     if (
       !datos.politica ||
       comprobante.archivo.size > datos.politica.maxBytes ||
-      !datos.politica.mimes.includes(comprobante.mime)
+      !formatoComprobantePermitido(comprobante.mime, datos.politica)
     ) {
       setError("El archivo no cumple la política de la cooperativa.");
       return;
@@ -88,6 +90,22 @@ export default function SubirComprobante() {
       setEnviando(false);
     }
   }
+  async function reintentarConversion() {
+    if (!reservaId || !datos?.intento || reintentando) return;
+    setReintentando(true);
+    setError("");
+    try {
+      await pagosApi.reintentarConversion(reservaId, datos.intento.id);
+      navigate(enlacePago("/pago/seguimiento", reservaId));
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "No se pudo reintentar la conversión.",
+      );
+      void recargar();
+    } finally {
+      setReintentando(false);
+    }
+  }
   if (!datos || !reservaId || !flujo)
     return (
       <EstadoConsultaPago
@@ -97,8 +115,37 @@ export default function SubirComprobante() {
         recargar={recargar}
       />
     );
+  if (flujo.estado === "procesando") {
+    return (
+      <PaymentLayout datos={datos} title="Subir comprobante de pago">
+        <div role="status" className="space-y-3 rounded-lg border border-blue-200 bg-blue-50 p-5 text-blue-950">
+          <p className="font-semibold">
+            Convirtiendo tu imagen a WebP en segundo plano…
+          </p>
+          <p className="text-sm text-blue-900">
+            Archivo en proceso: <strong>{flujo.procesamiento?.nombreOriginal ?? "Comprobante"}</strong>.
+            Puedes seguir navegando; confirmaremos el comprobante únicamente cuando se guarde correctamente.
+          </p>
+          <div className="flex flex-wrap gap-3 pt-1">
+            <Link
+              to={enlacePago("/pago/seguimiento", reservaId)}
+              className="inline-flex min-h-11 items-center rounded-md bg-[#ff0018] px-5 py-2.5 text-sm font-semibold text-white hover:bg-red-700"
+            >
+              Ver estado en vivo →
+            </Link>
+            <Link
+              to={`/mis-viajes?reserva_id=${encodeURIComponent(reservaId)}`}
+              className="inline-flex min-h-11 items-center rounded-md border border-blue-300 bg-white px-4 py-2.5 text-sm font-semibold text-blue-900 hover:bg-blue-100"
+            >
+              Ir a Mis viajes
+            </Link>
+          </div>
+        </div>
+      </PaymentLayout>
+    );
+  }
   if (
-    flujo.estado !== "seleccion" ||
+    (flujo.estado !== "seleccion" && flujo.estado !== "error_procesamiento") ||
     !datos.intento ||
     datos.intento.estado !== "PENDIENTE"
   )
@@ -189,6 +236,31 @@ export default function SubirComprobante() {
               La imagen o el PDF debe mostrar claramente el banco, la fecha, el
               valor y la referencia de la operación.
             </p>
+            {flujo.estado === "error_procesamiento" && (
+              <div role="alert" className="mb-4 space-y-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900">
+                <p className="font-semibold">
+                  No pudimos procesar la imagen anterior ({flujo.procesamiento?.nombreOriginal})
+                </p>
+                <p>{flujo.procesamiento?.error ?? "Ocurrió un error al convertir el comprobante a WebP."}</p>
+                {flujo.comprobante && (
+                  <p className="text-xs text-red-800">
+                    El comprobante guardado anteriormente ({flujo.comprobante.nombre}) permanece intacto.
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-3">
+                  {flujo.procesamiento?.puedeReintentar && (
+                    <button
+                      type="button"
+                      disabled={reintentando}
+                      onClick={() => void reintentarConversion()}
+                      className="inline-flex min-h-10 items-center rounded-md bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                    >
+                      {reintentando ? "Reintentando…" : "Reintentar conversión"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             {flujo.comprobante && (
               <p className="mb-3 rounded-md bg-amber-50 p-3 text-sm text-amber-900">
                 Comprobante anterior: {flujo.comprobante.nombre}. Selecciona el

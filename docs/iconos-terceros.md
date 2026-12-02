@@ -5,7 +5,6 @@ Los módulos de compra, pagos, autenticación, administración, oficina, coopera
 - Repositorio oficial: https://github.com/FortAwesome/Font-Awesome
 - Licencia de los iconos: CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/
 - Texto de licencia del proveedor: https://fontawesome.com/license/free
-- WhatsApp utiliza su icono de marca del paquete oficial; la marca pertenece a su titular.
 
 El rol de personal del bus usa el pictograma gratuito de autobús. No se presenta como una reproducción exacta del volante de la referencia.
 

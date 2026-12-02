@@ -93,9 +93,6 @@ export function MiViajeCard({ viaje }: { viaje: MiViaje }) {
   // Vistas de Ángel: 8 (confirmación y boleto) y 9.2 (reembolso); ambas leen reserva_id.
   const reservaParam = `reserva_id=${encodeURIComponent(viaje.reserva_id)}`;
   const enlaceConfirmacion = `/pago/confirmacion?${reservaParam}`;
-  const mensajeWhatsApp =
-    `Mi viaje con Gran Continental: ${viaje.origen.ciudad} → ${viaje.destino.ciudad}, ` +
-    `${fecha}, salida ${formatearHora(viaje.salida)}. Código de compra ${codigo}.`;
 
   return (
     <article
@@ -229,20 +226,9 @@ export function MiViajeCard({ viaje }: { viaje: MiViaje }) {
               </button>
             )}
             {viaje.estado === "CONFIRMADA" && listo && (
-              <div className="sm:w-auto">
-                <BotonGoogleWallet reservaId={viaje.reserva_id} className="min-h-10 py-1.5 text-sm" />
+              <div className="flex-1 sm:min-w-52">
+                <BotonGoogleWallet reservaId={viaje.reserva_id} className="min-h-11 rounded-md text-sm" />
               </div>
-            )}
-            {viaje.estado === "CONFIRMADA" && (
-              <a
-                href={`https://wa.me/?text=${encodeURIComponent(mensajeWhatsApp)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${boton} border-green-700 text-green-800 hover:bg-green-50`}
-              >
-                <Icono nombre="whatsapp" /> Compartir por WhatsApp
-                <span className="sr-only"> (se abre en otra pestaña)</span>
-              </a>
             )}
             {viaje.estado === "CONFIRMADA" && (
               <Link

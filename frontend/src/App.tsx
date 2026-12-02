@@ -34,6 +34,7 @@ const RespuestaPayphone = lazy(() => import("./pages/pagos/RespuestaPayphone"));
 const SubirComprobante = lazy(() => import("./pages/pagos/SubirComprobante"));
 const SeguimientoPago = lazy(() => import("./pages/pagos/SeguimientoPago"));
 const ConfirmacionCompra = lazy(() => import("./pages/pagos/ConfirmacionCompra"));
+const BoletoPublicoPage = lazy(() => import("./pages/pagos/BoletoPublicoPage"));
 const SolicitarReembolso = lazy(() => import("./pages/mis-viajes/SolicitarReembolso"));
 const ConfiguracionPagosPage = lazy(() => import("./pages/configuracion/ConfiguracionPagosPage"));
 const VentaOficinaReal = lazy(() => import('./features/oficina/VentaOficinaReal').then(modulo => ({ default: modulo.VentaOficinaReal })));
@@ -98,10 +99,11 @@ function RutasAplicacion() {
         <Route path="frecuencias" element={<FrecuenciasGestion />} />
         <Route path="frecuencias/grupos" element={<CompatibilidadesConectadas />} />
         <Route path="grupos" element={<GruposGestionConectada />} />
+        <Route path="abordaje" element={<ValidarAbordajePage key={usuario?.id} />} />
         <Route path="mi-cuenta" element={<MiCuenta />} />
         <Route path="*" element={<p className="py-6">Esta sección está pendiente de integración por su responsable.</p>} />
       </Route>
-      <Route path="/oficina" element={<AdminLayout variant="oficina" panelFijo />}><Route index element={<OficinaResumenPage />}/><Route path="ventas" element={<VentaOficinaReal />}/><Route path="reservas" element={<OficinaReservasPage />}/><Route path="comprobantes" element={<OficinaComprobantesReal />}/><Route path="comprobantes/ejemplo" element={<Navigate to="/oficina/comprobantes" replace />} /><Route path="comprobantes/:id" element={<RevisionComprobanteReal />}/><Route path="reembolsos" element={<ReembolsosReal />}/><Route path="mi-cuenta" element={<MiCuenta />}/><Route path="*" element={<p>Sección pendiente de integración.</p>}/></Route>
+      <Route path="/oficina" element={<AdminLayout variant="oficina" panelFijo />}><Route index element={<OficinaResumenPage />}/><Route path="ventas" element={<VentaOficinaReal />}/><Route path="reservas" element={<OficinaReservasPage />}/><Route path="comprobantes" element={<OficinaComprobantesReal />}/><Route path="comprobantes/ejemplo" element={<Navigate to="/oficina/comprobantes" replace />} /><Route path="comprobantes/:id" element={<RevisionComprobanteReal />}/><Route path="reembolsos" element={<ReembolsosReal />}/><Route path="abordaje" element={<ValidarAbordajePage key={usuario?.id} />} /><Route path="mi-cuenta" element={<MiCuenta />}/><Route path="*" element={<p>Sección pendiente de integración.</p>}/></Route>
       <Route path="/panel" element={<AdminLayout panelFijo />}>
         <Route index element={<AdminResumenPage />} />
         <Route path="cooperativas" element={<CooperativasAdmin />} />
@@ -110,6 +112,7 @@ function RutasAplicacion() {
         <Route path="usuarios/nuevo" element={<AltasPage />} />
         <Route path="accesos" element={<AccesosPage />} />
         <Route path="reportes" element={<ReportesAuditoria />} />
+        <Route path="abordaje" element={<ValidarAbordajePage key={usuario?.id} />} />
         <Route path="mi-cuenta" element={<MiCuenta />} />
         <Route path="configuracion" element={<><nav className="px-4 pt-4"><Link className="inline-flex rounded-md border border-blue-200 px-4 py-2 text-blue-900" to="/panel/configuracion/pagos">Pagos y cuentas bancarias →</Link></nav><GlobalConectada /></>} />
         <Route path="configuracion/global" element={<GlobalConectada />} />
@@ -233,6 +236,7 @@ function RutasAplicacion() {
         <Route path="/pago/comprobante" element={<SubirComprobante />} />
         <Route path="/pago/seguimiento" element={<SeguimientoPago />} />
         <Route path="/pago/confirmacion" element={<ConfirmacionCompra />} />
+        <Route path="/boleto/:qrId" element={<BoletoPublicoPage />} />
         <Route path="/mis-viajes" element={<MisViajesPage />} />
         <Route path="/mis-viajes/reembolso" element={<SolicitarReembolso />} />
 

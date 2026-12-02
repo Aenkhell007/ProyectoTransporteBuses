@@ -1,8 +1,15 @@
 // GET /catalogos/ciudades (tabla ciudades, solo activas).
+export interface TerminalCatalogo {
+  id: string;
+  nombre: string;
+}
+
 export interface Ciudad {
   id: string;
   nombre: string;
   provincia: string;
+  terminales?: string[];
+  terminales_detalle?: TerminalCatalogo[];
 }
 
 /** Destino destacado del inicio. El precio es referencial por pasajero, no una cotización. */

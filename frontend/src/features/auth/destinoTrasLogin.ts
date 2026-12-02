@@ -14,9 +14,9 @@ export function destinoTrasLogin(origen: unknown, roles: readonly string[] = [])
   const valor = origen as Record<string, unknown>;
   if (typeof valor.pathname !== 'string') return inicio;
   const admin=roles.includes('ADMIN_SISTEMA'),coop=admin||roles.includes('COOPERATIVA'),oficina=coop||roles.includes('OFICINISTA');
-  const panelPermitido = admin && /^\/panel(?:\/(?:cooperativas(?:\/nueva)?|usuarios(?:\/nuevo)?|accesos|reportes|configuracion(?:\/(?:global|pagos))?))?$/.test(valor.pathname)
-    || coop && /^\/cooperativa(?:\/(?:buses(?:\/(?:nuevo|[0-9a-f-]{36}))?|grupos|frecuencias(?:\/grupos)?|hoja-ruta|configuracion(?:\/(?:pagos|tarifas(?:\/politica)?|politica-reembolso))?))?$/.test(valor.pathname)
-    || oficina && /^\/oficina(?:\/(?:ventas|reservas|reembolsos|comprobantes(?:\/[0-9a-f-]{36})?))?$/.test(valor.pathname);
+  const panelPermitido = admin && /^\/panel(?:\/(?:cooperativas(?:\/nueva)?|usuarios(?:\/nuevo)?|accesos|reportes|abordaje|configuracion(?:\/(?:global|pagos))?))?$/.test(valor.pathname)
+    || coop && /^\/cooperativa(?:\/(?:buses(?:\/(?:nuevo|[0-9a-f-]{36}))?|grupos|frecuencias(?:\/grupos)?|hoja-ruta|abordaje|configuracion(?:\/(?:pagos|tarifas(?:\/politica)?|politica-reembolso))?))?$/.test(valor.pathname)
+    || oficina && /^\/oficina(?:\/(?:ventas|reservas|reembolsos|abordaje|comprobantes(?:\/[0-9a-f-]{36})?))?$/.test(valor.pathname);
   if (!rutasPermitidas.has(valor.pathname) && !panelPermitido && valor.pathname !== '/abordaje') return inicio;
   const search = typeof valor.search === 'string' ? valor.search : '';
   const hash = typeof valor.hash === 'string' ? valor.hash : '';

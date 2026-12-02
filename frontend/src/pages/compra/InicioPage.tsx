@@ -123,7 +123,9 @@ export function InicioPage() {
       cambiar({
         ...valores,
         destino: ciudad.id,
+        destinoTerminal: "",
         origen: valores.origen === ciudad.id ? "" : valores.origen,
+        origenTerminal: valores.origen === ciudad.id ? "" : valores.origenTerminal,
       });
     }
     llevarAlFormulario();

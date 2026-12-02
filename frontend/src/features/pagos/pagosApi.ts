@@ -82,7 +82,14 @@ export const pagosApi = {
     mime: string,
     referencia: string,
   ) =>
-    pedir<{ id: string }>(
+    pedir<{
+      id?: string;
+      estado?: "PROCESANDO" | "LISTO";
+      intentoId?: string;
+      nombreOriginal?: string;
+      mimeOriginal?: string;
+      mime?: string;
+    }>(
       `/reservas/${encodeURIComponent(id)}/comprobantes?${new URLSearchParams({ intento_id: intentoId, referencia })}`,
       {
         method: "POST",
@@ -91,6 +98,15 @@ export const pagosApi = {
           "X-File-Name": encodeURIComponent(archivo.name),
         },
         body: archivo,
+      },
+    ),
+  reintentarConversion: (id: string, intentoId: string) =>
+    pedir<{ id?: string; estado: "PROCESANDO" | "LISTO"; intentoId?: string }>(
+      `/reservas/${encodeURIComponent(id)}/comprobantes/reintentar`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ intentoId }),
       },
     ),
   obtenerGoogleWallet: (id: string) =>

@@ -1,5 +1,10 @@
 import { compartirLectura, descartarLecturasPendientes } from './lecturasPendientes';
-import { solicitar as solicitarRespuesta, solicitarConCache, leerCacheJson, invalidarCacheLecturas } from './solicitudes';
+import {
+  solicitar as solicitarRespuesta,
+  solicitarConCache,
+  leerCacheJsonMeta,
+  invalidarCacheLecturas,
+} from './solicitudes';
 import {avisarSesionVencida} from '../features/auth/sesionVencida';
 // La URL de la API sale de VITE_API_URL. En el frontend nunca van credenciales de
 // base de datos: solo la dirección de la API.
@@ -7,21 +12,48 @@ const BASE_URL = ((import.meta.env.VITE_API_URL as string | undefined) ?? '/api'
   /\/+$/,
   '',
 );
-const RUTAS_CACHEABLES = [
+const RUTAS_CACHE_LARGO = [
   '/catalogos/',
+  '/mikel/ambitos/',
+  '/mikel/identidad/ambitos',
 ];
+const RUTAS_CACHE_CORTO = [
+  '/operacion/contexto',
+  '/operacion/reportes',
+  '/operacion/politica-reembolso',
+  '/mikel/buses',
+  '/mikel/grupos',
+  '/mikel/compatibilidades',
+  '/mikel/configuracion-global',
+  '/mikel/identidad',
+  '/identidad/administracion',
+  '/admin/resumen',
+  '/configuracion/pagos',
+  '/oficina/contexto',
+  '/oficina/resumen',
+  '/oficina/reservas',
+  '/oficina/comprobantes',
+  '/oficina/reembolsos',
+  '/mis-viajes',
+];
+export type OpcionesHttp = RequestInit & { revalidar?: boolean };
 function ttlLectura(ruta: string): number {
-  return RUTAS_CACHEABLES.some((prefijo) => ruta.startsWith(prefijo)) ? 60_000 : 0;
+  if (RUTAS_CACHE_LARGO.some((prefijo) => ruta.startsWith(prefijo))) return 60_000;
+  if (RUTAS_CACHE_CORTO.some((prefijo) => ruta.startsWith(prefijo))) return 60_000;
+  return 0;
 }
-export function leerHttpCache<T>(ruta: string): T | null {
+export function leerHttpCacheMeta<T>(ruta: string): { datos: T; edadMs: number } | null {
   if (ttlLectura(ruta) <= 0) return null;
   const url = `${BASE_URL}/${ruta.replace(/^\/+/, '')}`;
-  return leerCacheJson<T>(url, { credentials: 'include', headers: new Headers() });
+  return leerCacheJsonMeta<T>(url, { credentials: 'include', headers: new Headers() });
+}
+export function leerHttpCache<T>(ruta: string): T | null {
+  return leerHttpCacheMeta<T>(ruta)?.datos ?? null;
 }
 /** Precarga silenciosa en memoria de rutas GET compartidas sin interrumpir la interfaz. */
 export function precargarHttp(rutas: string[]) {
   for (const ruta of rutas) {
-    if (!leerHttpCache(ruta)) {
+    if (ttlLectura(ruta) > 0 && !leerHttpCache(ruta)) {
       void http(ruta).catch(() => {});
     }
   }
@@ -46,22 +78,23 @@ const MENSAJES: Record<number, string> = {
   429: 'Demasiadas solicitudes. Espera un momento e inténtalo nuevamente.',
 };
 
-async function solicitar<T>(ruta: string, opciones: RequestInit = {}): Promise<T> {
-    const headers = new Headers(opciones.headers);
-  if (opciones.body && !(opciones.body instanceof FormData) && !headers.has('Content-Type')) {
+async function solicitar<T>(ruta: string, opciones: OpcionesHttp = {}): Promise<T> {
+  const { revalidar = false, ...fetchOpciones } = opciones;
+  const headers = new Headers(fetchOpciones.headers);
+  if (fetchOpciones.body && !(fetchOpciones.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const metodo = (opciones.method ?? 'GET').toUpperCase();
+  const metodo = (fetchOpciones.method ?? 'GET').toUpperCase();
   const ttl = metodo === 'GET' ? ttlLectura(ruta) : 0;
   const url = `${BASE_URL}/${ruta.replace(/^\/+/, '')}`;
   const init: RequestInit = {
     credentials: 'include',
-    ...opciones,
+    ...fetchOpciones,
     headers,
   };
   const respuesta = ttl > 0
-    ? await solicitarConCache(url, init, ttl)
+    ? await solicitarConCache(url, init, ttl, revalidar)
     : await solicitarRespuesta(url, init);
 
   if (!respuesta.ok) {
@@ -83,7 +116,7 @@ export function lecturaCompartida<T>(ruta: string): Promise<T> {
   return compartirLectura(clave, () => solicitar<T>(ruta));
 }
 
-export async function http<T>(ruta: string, opciones: RequestInit = {}): Promise<T> {
+export async function http<T>(ruta: string, opciones: OpcionesHttp = {}): Promise<T> {
   const metodo = (opciones.method ?? 'GET').toUpperCase();
   if (metodo === 'GET' || metodo === 'HEAD') return solicitar<T>(ruta, opciones);
 

@@ -19,6 +19,11 @@ import {
   type ErroresFicha,
 } from "../compra/pasajeros";
 import { hoyEnEcuador, diaEnEcuador } from "../compra/fechas";
+import {
+  construirOpcionesUbicacion,
+  decodificarSeleccionUbicacion,
+} from "../compra/busqueda";
+import type { Ciudad } from "../../types/compra/catalogo";
 import { PassengerForm } from "../../components/compra/PassengerForm";
 import { ComboBusqueda } from "../../components/ui/ComboBusqueda";
 
@@ -62,7 +67,9 @@ export function VentaOficinaReal() {
   const [params, setParams] = useSearchParams(),
     rid = params.get("reserva_id");
   const contexto = useConsulta<{ oficinas: Oficina[] }>("/oficina/contexto"),
-    ciudades = useConsulta<{ data: { id: string; nombre: string; provincia?: string }[] }>(
+    ciudades = useConsulta<{
+      data: Ciudad[];
+    }>(
       "/catalogos/ciudades",
     );
   const [oficina, setOficina] = useState(""),
@@ -154,14 +161,18 @@ export function VentaOficinaReal() {
     await trabajar(async () => {
       if (!oficina)
         throw new Error("Tu cuenta no tiene una oficina activa asignada.");
-      if (!origen || !destino || origen === destino)
+      const o = decodificarSeleccionUbicacion(origen);
+      const dUbicacion = decodificarSeleccionUbicacion(destino);
+      if (!o.ciudadId || !dUbicacion.ciudadId || o.ciudadId === dUbicacion.ciudadId)
         throw new Error("Selecciona un origen y un destino diferentes.");
       const p = new URLSearchParams({
-        origen_ciudad_id: origen,
-        destino_ciudad_id: destino,
+        origen_ciudad_id: o.ciudadId,
+        destino_ciudad_id: dUbicacion.ciudadId,
         fecha,
         cantidad: String(cantidad),
       });
+      if (o.terminalId) p.set("origen_terminal_id", o.terminalId);
+      if (dUbicacion.terminalId) p.set("destino_terminal_id", dUbicacion.terminalId);
       if (mas && cursor) p.set("cursor", cursor);
       const d = await apiCompra<{
         data: ViajeResultado[];
@@ -402,14 +413,8 @@ export function VentaOficinaReal() {
                           setViajes([]);
                           setBuscado(false);
                         }}
-                        opciones={(ciudades.datos?.data ?? []).map((o) => ({
-                          valor: o.id,
-                          etiqueta: o.provincia
-                            ? `${o.nombre} (${o.provincia})`
-                            : o.nombre,
-                          subtitulo: o.provincia,
-                        }))}
-                        placeholder="Cantón o provincia…"
+                        opciones={construirOpcionesUbicacion(ciudades.datos?.data ?? [])}
+                        placeholder="Ciudad o terminal (ej. Quitumbe)…"
                         className={campo}
                       />
                     </label>
@@ -614,7 +619,7 @@ export function VentaOficinaReal() {
                 </p>
                 <Aviso>
                   Se confirma la compra y se emite un boleto consolidado. El
-                  envío automático de correo y WhatsApp depende de que los servicios estén configurados.
+                  envío automático del boleto PDF por correo electrónico depende de que el servicio esté configurado.
                 </Aviso>
                 <div className="mt-4 grid grid-cols-2 gap-2">
                   <button

@@ -55,6 +55,33 @@ export async function borrarCreados(claves: string[]) {
     }),
   );
 }
+export async function escribirArchivoDefinitivo(datos: Buffer, nombre: string) {
+  const id = randomUUID();
+  const clave = `${id}/${nombreSeguro(nombre)}`;
+  const ruta = rutaArchivo(clave);
+  await mkdir(resolve(ruta, ".."), { recursive: true, mode: 0o700 });
+  await writeFile(ruta, datos, { flag: "wx", mode: 0o600 });
+  const sha256 = createHash("sha256").update(datos).digest("hex");
+  return { id, clave, sha256 };
+}
+export async function guardarArchivoTemporal(intentoId: string, datos: Buffer) {
+  const clave = `_tmp/${intentoId}-${randomUUID()}.raw`;
+  const ruta = rutaArchivo(clave);
+  await mkdir(resolve(ruta, ".."), { recursive: true, mode: 0o700 });
+  await writeFile(ruta, datos, { flag: "wx", mode: 0o600 });
+  return clave;
+}
+export async function leerArchivoTemporal(clave: string) {
+  return readFile(rutaArchivo(clave));
+}
+export async function borrarArchivoTemporal(clave: string | null | undefined) {
+  if (!clave) return;
+  try {
+    await unlink(rutaArchivo(clave)).catch(() => {});
+  } catch {
+    // Ruta inválida o ya eliminada.
+  }
+}
 export async function leerArchivo(clave: string) {
   try {
     return await readFile(rutaArchivo(clave));

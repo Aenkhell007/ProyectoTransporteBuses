@@ -2,6 +2,7 @@ import {IconoBiblioteca, type NombreIconoBiblioteca} from '../ui/IconoBiblioteca
 import { useId, useRef, useState } from "react";
 import { Link, NavLink } from "react-router";
 import { Icono } from "../compra/Icono";
+import { precargarDestinoPanel } from "../../layouts/precargaPanel";
 
 const resumen = {
   ruta: ".",
@@ -30,12 +31,13 @@ const seccionesCooperativa = [
   { ruta: "grupos", nombre: "Grupos" },
   { ruta: "frecuencias", nombre: "Frecuencias" },
   { ruta: "hoja-ruta", nombre: "Hoja de ruta" },
-  seccionesAdmin[5],
+  { ruta: "configuracion", nombre: "Configuración" },
 ];
 
 interface AdminSidebarProps {
   sinLogo?: boolean;
   variant: "admin" | "oficina" | "cooperativa";
+  cooperativaId?: string;
   puedeVerAbordaje?: boolean;
   puedeSalir: boolean;
   saliendo: boolean;
@@ -45,7 +47,7 @@ interface AdminSidebarProps {
   colorPrimario?: string;
 }
 
-export function AdminSidebar({ sinLogo = false, variant, puedeVerAbordaje = false, puedeSalir, saliendo, onSalir, logoSrc = "/images/Logo G-C.png", brandName = "Gran Continental", colorPrimario }: AdminSidebarProps) {
+export function AdminSidebar({ sinLogo = false, variant, cooperativaId, puedeVerAbordaje = false, puedeSalir, saliendo, onSalir, logoSrc = "/images/Logo G-C.png", brandName = "Gran Continental", colorPrimario }: AdminSidebarProps) {
   const [abierto, setAbierto] = useState(false);
   const menuId = useId();
   const botonMenu = useRef<HTMLButtonElement>(null);
@@ -53,7 +55,7 @@ export function AdminSidebar({ sinLogo = false, variant, puedeVerAbordaje = fals
   const seccionesPanel = variant === "cooperativa" ? seccionesCooperativa : oficina ? seccionesOficina : seccionesAdmin;
 
   const secciones = puedeVerAbordaje
-    ? [...seccionesPanel, { ruta: "/abordaje", nombre: "Abordaje QR" }]
+    ? [...seccionesPanel, { ruta: "abordaje", nombre: "Abordaje QR" }]
     : seccionesPanel;
 
   return (
@@ -94,11 +96,14 @@ export function AdminSidebar({ sinLogo = false, variant, puedeVerAbordaje = fals
                 <NavLink
                   to={ruta}
                   end={ruta === "."}
+                  onMouseEnter={() => precargarDestinoPanel(variant, ruta, cooperativaId)}
+                  onFocus={() => precargarDestinoPanel(variant, ruta, cooperativaId)}
+                  onTouchStart={() => precargarDestinoPanel(variant, ruta, cooperativaId)}
                   onClick={() => setAbierto(false)}
                   style={({ isActive }) => isActive && colorPrimario ? { backgroundColor: colorPrimario } : undefined}
                   className={({ isActive }) => `flex min-h-11 items-center gap-3 rounded-md px-3 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${isActive ? "bg-[#e6001c] text-white" : "text-indigo-50 hover:bg-white/10"}`}
                 >
-                  <IconoBiblioteca nombre={({'.':'inicio',cooperativas:'personas',usuarios:'persona',reportes:'grafico',configuracion:'configuracion',ventas:'ventas',reservas:'calendario',comprobantes:'documento',reembolsos:'reembolso','/abordaje':'documento',buses:'bus',grupos:'personas',frecuencias:'calendario','hoja-ruta':'ruta',personal:'personas'} as Record<string,NombreIconoBiblioteca>)[ruta]??'persona'}/>
+                  <IconoBiblioteca nombre={({'.':'inicio',cooperativas:'personas',usuarios:'persona',reportes:'grafico',configuracion:'configuracion',ventas:'ventas',reservas:'calendario',comprobantes:'documento',reembolsos:'reembolso',abordaje:'documento',buses:'bus',grupos:'personas',frecuencias:'calendario','hoja-ruta':'ruta',personal:'personas'} as Record<string,NombreIconoBiblioteca>)[ruta]??'persona'}/>
 
                   {nombre}
                 </NavLink>

@@ -45,7 +45,7 @@ export function crearPool(connectionString: string, max = 15) {
             rejectUnauthorized: true,
             ...(rutaCa ? { ca: readFileSync(rutaCa, "utf8") } : {}),
           },
-    min: 1,
+    min: Math.min(4, max),
     max,
     connectionTimeoutMillis: 10000,
     idleTimeoutMillis: 60000,

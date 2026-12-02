@@ -1,4 +1,6 @@
+import { useEffect } from "react";
 import { Link } from "react-router";
+import { hoy } from "./api";
 import {
   useOperacion,
   Titulo,
@@ -18,6 +20,13 @@ import {
 export default function CooperativaResumen() {
   const a = useOperacion(0, "resumen");
   const d = a.datos;
+  const hoyEcuador = hoy();
+
+  useEffect(() => {
+    const timer = window.setInterval(() => void a.cargar(), 60_000);
+    return () => window.clearInterval(timer);
+  }, [a.cargar]);
+
   const asignados = new Set(
     d?.viajes.filter((v) => v.estado !== "CANCELADO").map((v) => v.bus_id),
   );
@@ -34,10 +43,13 @@ export default function CooperativaResumen() {
   const coopId = a.datos?.cooperativa.id ?? "";
   const ambito = d?.cooperativa.ambito_operacion ?? "INTERPROVINCIAL";
   const provincia = d?.cooperativa.provincia ?? "";
+  const maxDias = d?.cooperativa.max_dias_trabajo_continuo ?? 5;
+  const diasDescanso = d?.cooperativa.dias_descanso_obligatorio ?? 2;
+  const diasParada = d?.cooperativa.dias_parada_programada ?? 2;
   const esLocal = (ambito === "URBANA" || ambito === "RURAL") && Boolean(provincia);
   const borradores = d?.viajes.filter((v) => v.estado === "BORRADOR").length ?? 0;
   const salidasActivas =
-    d?.viajes.filter((v) => v.estado !== "CANCELADO") ?? [];
+    d?.viajes.filter((v) => !["CANCELADO", "FINALIZADO"].includes(v.estado)) ?? [];
 
   return (
     <section className="space-y-3 py-4 text-blue-900">
@@ -50,6 +62,12 @@ export default function CooperativaResumen() {
               (d ? " de " + d.cooperativa.nombre : ".")
         }
       >
+        {d && (
+          <span className="inline-flex items-center gap-1.5 self-center rounded-full border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800">
+            <Icono nombre="calendario" className="size-4" />
+            Jornada: máx. {maxDias}d · {diasDescanso}d descanso · {diasParada} parada(s)
+          </span>
+        )}
         {esLocal && (
           <span className="inline-flex items-center gap-1.5 self-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
             <Icono nombre="ubicacion" className="size-4" />
@@ -59,11 +77,13 @@ export default function CooperativaResumen() {
         <Campo nombre="Fecha">
           <input
             type="date"
+            min={hoyEcuador}
             className={campo}
             value={a.desde}
             onChange={(e) => {
-              a.setDesde(e.target.value);
-              a.setHasta(e.target.value);
+              const v = e.target.value < hoyEcuador ? hoyEcuador : e.target.value;
+              a.setDesde(v);
+              a.setHasta(v);
             }}
           />
         </Campo>
@@ -83,7 +103,7 @@ export default function CooperativaResumen() {
               },
               {
                 nombre: "Salidas programadas",
-                valor: d.viajes.filter((v) => v.estado === "PUBLICADO").length,
+                valor: d.viajes.filter((v) => v.estado === "PUBLICADO" || v.estado === "EN_RUTA").length,
                 icono: "ruta",
                 color: "bg-violet-50 text-violet-700",
               },

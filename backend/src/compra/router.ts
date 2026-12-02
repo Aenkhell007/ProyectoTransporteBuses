@@ -140,31 +140,87 @@ compraRouter.use((req: Request, res: Response, next: NextFunction) => {
   }
   next();
 });
-// Catálogo público: comparte solo la consulta en curso entre los endpoints.
-// Al terminar no se conserva una respuesta que pueda ocultar cambios de datos.
+// Catálogo público con caché TTL en memoria de 60 s y deduplicación en vuelo.
+// Se invalida automáticamente al editar flota, identidad, frecuencias, tarifas o publicar salidas.
+const CATALOGOS_TTL_MS = 60_000;
+let catalogoCache: { datos: any; expira: number } | null = null;
 let catalogoPendiente: Promise<any> | null = null;
+let contactoCache: { datos: any; expira: number } | null = null;
+let contactoPendiente: Promise<any> | null = null;
+
+export function invalidarCacheCatalogos() {
+  catalogoCache = null;
+  contactoCache = null;
+}
+
 function catalogos() {
+  const ahora = Date.now();
+  if (catalogoCache && catalogoCache.expira > ahora) {
+    return Promise.resolve(catalogoCache.datos);
+  }
   if (!catalogoPendiente) {
-    const consulta = pool.query('SELECT transporte.compra_catalogos() datos').then(r=>r.rows[0].datos);
+    const consulta = pool
+      .query("SELECT transporte.compra_catalogos() datos")
+      .then((r) => {
+        const datos = r.rows[0].datos;
+        catalogoCache = { datos, expira: Date.now() + CATALOGOS_TTL_MS };
+        return datos;
+      });
     catalogoPendiente = consulta;
-    void consulta.finally(()=>{if(catalogoPendiente===consulta)catalogoPendiente=null;}).catch(()=>{});
+    void consulta
+      .finally(() => {
+        if (catalogoPendiente === consulta) catalogoPendiente = null;
+      })
+      .catch(() => {});
   }
   return catalogoPendiente;
 }
+
+function contactoPublico() {
+  const ahora = Date.now();
+  if (contactoCache && contactoCache.expira > ahora) {
+    return Promise.resolve(contactoCache.datos);
+  }
+  if (!contactoPendiente) {
+    const consulta = pool
+      .query("SELECT transporte.contacto_publico() datos")
+      .then((r) => {
+        const datos = r.rows[0].datos;
+        contactoCache = { datos, expira: Date.now() + CATALOGOS_TTL_MS };
+        return datos;
+      });
+    contactoPendiente = consulta;
+    void consulta
+      .finally(() => {
+        if (contactoPendiente === consulta) contactoPendiente = null;
+      })
+      .catch(() => {});
+  }
+  return contactoPendiente;
+}
+
 compraRouter.get('/catalogos/contacto',ruta(async(_req,res)=>{
-  res.json({data:(await pool.query('SELECT transporte.contacto_publico() datos')).rows[0].datos});
+  res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+  res.json({data:await contactoPublico()});
 }));
 compraRouter.get(
   "/catalogos/ciudades",
-  ruta(async (_req, res) => res.json({ data: (await catalogos()).ciudades })),
+  ruta(async (_req, res) => {
+    res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+    res.json({ data: (await catalogos()).ciudades });
+  }),
 );
 compraRouter.get(
   "/catalogos/destinos",
-  ruta(async (_req, res) => res.json({ data: (await catalogos()).destinos })),
+  ruta(async (_req, res) => {
+    res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+    res.json({ data: (await catalogos()).destinos });
+  }),
 );
 compraRouter.get(
   "/catalogos/filtros-viajes",
   ruta(async (_req, res) => {
+    res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
     const c = await catalogos();
     res.json({
       cooperativas: c.cooperativas,
@@ -205,6 +261,12 @@ compraRouter.get(
       cantidad: entero(q.cantidad, 1, 10, "cantidad"),
       cursor: q.cursor ? entero(q.cursor, 0, 1000000, "cursor") : 0,
     };
+    if (q.origen_terminal_id) {
+      p.origen_terminal = id(q.origen_terminal_id, "origen_terminal_id");
+    }
+    if (q.destino_terminal_id) {
+      p.destino_terminal = id(q.destino_terminal_id, "destino_terminal_id");
+    }
     if (q.cooperativa) p.cooperativa = id(q.cooperativa, "cooperativa");
     for (const [k, opciones] of Object.entries({
       clase: ["NORMAL", "VIP", "EJECUTIVO"],

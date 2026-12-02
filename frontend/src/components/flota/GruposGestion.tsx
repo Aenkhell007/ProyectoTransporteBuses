@@ -4,11 +4,13 @@ import { IconoBiblioteca } from '../ui/IconoBiblioteca';
 import type { GrupoCooperativa } from '../../features/flota/editorApi';
 import { botonConfiguracion, entradaConfiguracion, guardarConfiguracion } from '../configuracion/EditorConfiguracionGlobal';
 
+type AmbitoGrupo = 'INTERPROVINCIAL' | 'URBANA' | 'RURAL';
+
 interface Props {
   cooperativaId: string;
   inicial: GrupoCooperativa[];
-  onCrear: (datos: { nombre: string; descripcion: string; activo: boolean }) => Promise<{ grupo: GrupoCooperativa; mensaje: string }>;
-  onActualizar: (id: string, datos: { nombre: string; descripcion: string; activo: boolean }) => Promise<{ grupo: GrupoCooperativa; mensaje: string }>;
+  onCrear: (datos: { nombre: string; descripcion: string; activo: boolean; ambito: AmbitoGrupo }) => Promise<{ grupo: GrupoCooperativa; mensaje: string }>;
+  onActualizar: (id: string, datos: { nombre: string; descripcion: string; activo: boolean; ambito: AmbitoGrupo }) => Promise<{ grupo: GrupoCooperativa; mensaje: string }>;
 }
 
 export default function GruposGestion({ cooperativaId, inicial, onCrear, onActualizar }: Props) {
@@ -16,6 +18,7 @@ export default function GruposGestion({ cooperativaId, inicial, onCrear, onActua
   const [editId, setEditId] = useState<string | null>(null);
   const [nombre, setNombre] = useState('');
   const [descripcion, setDescripcion] = useState('');
+  const [ambito, setAmbito] = useState<AmbitoGrupo>('INTERPROVINCIAL');
   const [activo, setActivo] = useState(true);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState('');
@@ -25,6 +28,7 @@ export default function GruposGestion({ cooperativaId, inicial, onCrear, onActua
     setEditId(null);
     setNombre('');
     setDescripcion('');
+    setAmbito('INTERPROVINCIAL');
     setActivo(true);
     setError('');
   }
@@ -33,6 +37,7 @@ export default function GruposGestion({ cooperativaId, inicial, onCrear, onActua
     setEditId(g.id);
     setNombre(g.nombre);
     setDescripcion(g.descripcion ?? '');
+    setAmbito(g.ambito ?? 'INTERPROVINCIAL');
     setActivo(g.activo);
     setError('');
     setMensaje('');
@@ -48,7 +53,7 @@ export default function GruposGestion({ cooperativaId, inicial, onCrear, onActua
     }
     setGuardando(true);
     try {
-      const payload = { nombre: nombre.trim(), descripcion: descripcion.trim(), activo };
+      const payload = { nombre: nombre.trim(), descripcion: descripcion.trim(), activo, ambito };
       if (editId) {
         const res = await onActualizar(editId, payload);
         setGrupos((prev) => prev.map((x) => (x.id === editId ? { ...x, ...res.grupo } : x)));
@@ -124,6 +129,9 @@ export default function GruposGestion({ cooperativaId, inicial, onCrear, onActua
                         <span className="size-1.5 rounded-full bg-current" />
                         {g.activo ? 'Activo' : 'Inactivo'}
                       </span>
+                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-800">
+                        {g.ambito === 'URBANA' ? 'Urbana' : g.ambito === 'RURAL' ? 'Rural' : 'Interprovincial'}
+                      </span>
                     </div>
                     {g.descripcion && <p className="mt-0.5 text-xs text-slate-600">{g.descripcion}</p>}
                     {(g.buses !== undefined || g.frecuencias !== undefined) && (
@@ -163,6 +171,18 @@ export default function GruposGestion({ cooperativaId, inicial, onCrear, onActua
                 value={nombre}
                 onChange={(e) => setNombre(e.target.value)}
               />
+            </label>
+            <label className="grid gap-1.5 text-sm">
+              Tipo de operación del grupo
+              <select
+                className={entradaConfiguracion}
+                value={ambito}
+                onChange={(e) => setAmbito(e.target.value as AmbitoGrupo)}
+              >
+                <option value="INTERPROVINCIAL">Interprovincial (terminales entre provincias)</option>
+                <option value="URBANA">Urbana (paraderos dentro de una ciudad)</option>
+                <option value="RURAL">Rural / Parroquial</option>
+              </select>
             </label>
             <label className="grid gap-1.5 text-sm">
               Descripción (opcional)

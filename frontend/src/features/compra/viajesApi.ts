@@ -19,6 +19,12 @@ export function buscarViajes(
     fecha: criterios.fecha,
     cantidad: String(criterios.cantidad),
   });
+  if (criterios.origenTerminal) {
+    p.set("origen_terminal_id", criterios.origenTerminal);
+  }
+  if (criterios.destinoTerminal) {
+    p.set("destino_terminal_id", criterios.destinoTerminal);
+  }
   for (const [k, v] of Object.entries(filtros))
     if (v !== "" && v !== null) p.set(k, String(v));
   if (cursor) p.set("cursor", cursor);
