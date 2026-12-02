@@ -40,6 +40,18 @@ interface BoletoAbordaje {
   pasajeros: PasajeroAbordaje[];
 }
 
+interface ViajeAbordaje {
+  id: string;
+  estado: "PUBLICADO" | "EN_RUTA";
+  salida: string;
+  llegada: string;
+  cooperativa: string;
+  ruta: string;
+  frecuencia: string;
+  unidad: string;
+  placa: string;
+}
+
 interface DetectorQr {
   detect(source: HTMLVideoElement): Promise<Array<{ rawValue?: string }>>;
 }
@@ -48,6 +60,114 @@ declare global {
   interface Window {
     BarcodeDetector?: new (opts?: { formats?: string[] }) => DetectorQr;
   }
+}
+
+function ViajesDelChofer() {
+  const [viajes, setViajes] = useState<ViajeAbordaje[] | null>(null);
+  const [error, setError] = useState("");
+  const [mensaje, setMensaje] = useState("");
+  const [operando, setOperando] = useState<string | null>(null);
+
+  const cargar = useCallback(async () => {
+    try {
+      const resp = await http<{ viajes: ViajeAbordaje[] }>("/abordaje/viajes");
+      setViajes(resp.viajes);
+      setError("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudieron cargar los viajes.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void cargar();
+  }, [cargar]);
+
+  async function cambiarEstado(viaje: ViajeAbordaje, accion: "iniciar" | "finalizar") {
+    if (operando) return;
+    setOperando(viaje.id);
+    setError("");
+    setMensaje("");
+    try {
+      const resp = await http<{ mensaje: string }>(`/abordaje/viajes/${encodeURIComponent(viaje.id)}/${accion}`, {
+        method: "POST",
+      });
+      setMensaje(`${resp.mensaje} ${viaje.ruta}.`);
+      await cargar();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo actualizar el viaje.");
+    } finally {
+      setOperando(null);
+    }
+  }
+
+  return (
+    <section aria-labelledby="viajes-chofer" className="space-y-3 rounded-lg border border-blue-100 bg-blue-50/30 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="viajes-chofer" className="text-lg font-bold">
+          Mis viajes de hoy
+        </h2>
+        <button
+          type="button"
+          onClick={() => void cargar()}
+          disabled={operando !== null}
+          className="min-h-10 rounded-md border border-blue-200 px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-50 disabled:opacity-60"
+        >
+          Actualizar
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-800">
+          {error}
+        </p>
+      )}
+      {mensaje && (
+        <p role="status" className="rounded-md bg-green-50 p-3 text-sm font-medium text-green-800">
+          {mensaje}
+        </p>
+      )}
+      {viajes === null && !error && <p role="status" className="text-sm text-slate-600">Cargando viajes…</p>}
+      {viajes?.length === 0 && (
+        <p className="text-sm text-slate-600">No hay viajes publicados con salida en las próximas 24 horas.</p>
+      )}
+      <ul className="space-y-2">
+        {viajes?.map((v) => (
+          <li
+            key={v.id}
+            className="flex flex-col justify-between gap-3 rounded-lg border border-blue-100 bg-white p-3 sm:flex-row sm:items-center"
+          >
+            <div>
+              <p className="font-semibold">{v.ruta}</p>
+              <p className="text-xs text-slate-600">
+                {v.cooperativa} · Unidad {v.unidad} · Placa {v.placa} · Salida{" "}
+                {new Date(v.salida).toLocaleString("es-EC", {
+                  timeZone: "America/Guayaquil",
+                  dateStyle: "short",
+                  timeStyle: "short",
+                })}
+              </p>
+              <span
+                className={`mt-1 inline-flex rounded-full px-3 py-0.5 text-xs font-semibold ${
+                  v.estado === "EN_RUTA" ? "bg-blue-100 text-blue-800" : "bg-green-100 text-green-800"
+                }`}
+              >
+                {v.estado === "EN_RUTA" ? "En ruta" : "Publicado"}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={operando !== null}
+              onClick={() => void cambiarEstado(v, v.estado === "EN_RUTA" ? "finalizar" : "iniciar")}
+              className={`min-h-10 shrink-0 rounded-md px-4 py-2 text-xs font-semibold text-white disabled:opacity-50 ${
+                v.estado === "EN_RUTA" ? "bg-[#CB102E] hover:bg-[#a60c25]" : "bg-[#00833E] hover:bg-[#006b32]"
+              }`}
+            >
+              {operando === v.id ? "Guardando…" : v.estado === "EN_RUTA" ? "Finalizar viaje" : "Iniciar viaje"}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -246,6 +366,8 @@ export default function ValidarAbordajePage() {
           {camaraActiva ? "Detener cámara" : "Escanear QR con cámara"}
         </button>
       </header>
+
+      <ViajesDelChofer />
 
       {camaraActiva && (
         <div className="overflow-hidden rounded-lg border border-blue-200 bg-black">
