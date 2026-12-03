@@ -55,7 +55,7 @@ El número de vista de cada módulo sale de la tabla de responsables del equipo;
 | Capa | Herramientas y versión (de los `package.json`) |
 |---|---|
 | Frontend | React 19.3.1, React Router 7, Vite 8.3.4, TypeScript 6.0.3, Tailwind CSS 4.3.3 |
-| Backend | Node.js 22.12.0 o superior, Express 5.3, tsx 4.23, pdfkit 0.20, qrcode 1.5, bcrypt 6, pg 8.23 |
+| Backend | Node.js 22.12.0 o superior, Express 5.3, tsx 4.23, pdfkit 0.20, qrcode 1.5, sharp 0.35, `crypto.scrypt` nativo, pg 8.23 |
 | Base de datos | PostgreSQL en Supabase (esquema `transporte`), Prisma 7.10 para migraciones y cliente |
 | Sesión | Cookie de sesión (`/api/health` informa `sesion-cookie`) |
 | Correo | Brevo para activación de cuenta y recuperación de contraseña |
@@ -81,7 +81,7 @@ frontend/
   src/types/           tipos de los contratos de API
   tests/               pruebas con node:test
   public/images/       imágenes; las nuevas van en WebP de menos de 500 KB
-shared/                tipos comunes entre frontend y backend (pagos.ts)
+shared/                tipos y reglas puras comunes entre frontend y backend (pagos.ts, reglasJornada.ts)
 docs/                  contratos de API, guías de integración y documentación por módulo
 ```
 

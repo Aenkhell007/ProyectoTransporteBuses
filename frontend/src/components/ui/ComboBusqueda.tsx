@@ -183,13 +183,13 @@ export function ComboBusqueda({
                   elegir(op);
                 }}
                 onMouseEnter={() => setActivo(i)}
-                className={`cursor-pointer px-3 py-2 ${
+                className={`min-h-11 cursor-pointer px-3 py-2 ${
                   i === activo ? 'bg-blue-50 text-blue-950' : 'text-slate-800'
                 } ${op.valor === value ? 'font-semibold' : ''}`}
               >
-                <span className="block">{op.etiqueta}</span>
+                <span className="block break-words">{op.etiqueta}</span>
                 {op.subtitulo && (
-                  <span className="block text-xs text-slate-500">{op.subtitulo}</span>
+                  <span className="block text-xs text-slate-500 break-words">{op.subtitulo}</span>
                 )}
               </li>
             ))}
@@ -218,7 +218,7 @@ export function ComboBusqueda({
         disabled={disabled}
         placeholder={placeholder}
         value={texto}
-        className={className}
+        className={`${className}${!disabled && !permitirLibre && texto.trim() ? ' pr-9' : ''}`}
         onFocus={() => {
           setAbierto(true);
           setActivo(0);
@@ -253,6 +253,21 @@ export function ComboBusqueda({
           }
         }}
       />
+      {!disabled && !permitirLibre && texto.trim() !== '' && (
+        <button
+          type="button"
+          aria-label="Limpiar selección"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            setTexto('');
+            onChange('');
+            setAbierto(false);
+          }}
+          className="absolute right-1.5 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+        >
+          ×
+        </button>
+      )}
       {menu && (typeof document !== 'undefined' ? createPortal(menu, document.body) : menu)}
     </div>
   );

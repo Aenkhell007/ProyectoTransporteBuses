@@ -31,6 +31,7 @@ const CHUNKS_COOPERATIVA: Record<string, () => Promise<unknown>> = {
   "": () => import("../features/operacion/CooperativaResumen"),
   frecuencias: () => import("../features/operacion/FrecuenciasGestion"),
   "hoja-ruta": () => import("../features/operacion/HojaRutaGestion"),
+  personal: () => import("../features/operacion/PersonalGestion"),
   abordaje: () => import("../pages/abordaje/ValidarAbordajePage"),
 };
 
@@ -70,6 +71,8 @@ export function precargarDestinoPanel(
     if (cargador) cargarChunkUnaVez(`coop:${clave}`, cargador);
     if (clave === "buses" && coopId)
       precargarHttp([`/mikel/buses?cooperativaId=${encodeURIComponent(coopId)}`]);
+    else if (clave === "personal" && coopId)
+      precargarHttp([`/operacion/personal?cooperativaId=${encodeURIComponent(coopId)}`]);
     else if (clave === "grupos" && coopId)
       precargarHttp([`/mikel/grupos?cooperativaId=${encodeURIComponent(coopId)}`]);
     return;

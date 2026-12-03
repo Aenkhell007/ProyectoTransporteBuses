@@ -10,6 +10,16 @@ export function validarBus(b: any) {
   exigir(b.unidad.length <= 30, 'La unidad admite hasta 30 caracteres.');
   exigir(/^[A-Z]{3}-\d{4}$/.test(b.placa), 'La placa debe tener exactamente 3 letras y 4 dígitos (ej. ABC-1234).');
   exigir(typeof b.activo === 'boolean' && [1, 2].includes(b.pisos) && Number.isInteger(b.filas) && b.filas > 0 && b.filas <= 30, 'Revisa pisos y filas.');
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  for (const ck of ['conductorPrincipalId', 'conductorSecundarioId'] as const) {
+    const val = b[ck];
+    if (val !== undefined && val !== null && val !== '') {
+      exigir(typeof val === 'string' && uuidRegex.test(val.trim()), `Identificador inválido en ${ck}.`);
+    }
+  }
+  if (b.conductorPrincipalId && b.conductorSecundarioId) {
+    exigir(String(b.conductorPrincipalId).toLowerCase() !== String(b.conductorSecundarioId).toLowerCase(), 'El conductor principal y el segundo conductor deben ser distintos.');
+  }
   exigir(!b.correo || (typeof b.correo === 'string' && b.correo.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.correo)), 'Correo inválido.');
   exigir(typeof b.propietario === 'string' && b.propietario.length <= 200, 'Propietario inválido.');
   exigir(Array.isArray(b.servicios) && b.servicios.length <= 30 && new Set(b.servicios).size === b.servicios.length, 'Servicios inválidos.');

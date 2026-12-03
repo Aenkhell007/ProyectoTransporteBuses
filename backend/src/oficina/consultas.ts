@@ -139,6 +139,99 @@ export function sqlListarReservas(opciones: OpcionesListaReservas = {}) {
   return { sql, valores };
 }
 
+export function sqlResumenOficinaKpis(fecha: string) {
+  return {
+    sql: `WITH reservas_alcance AS MATERIALIZED (
+      SELECT r.id, r.cantidad
+      FROM transporte.reservas r
+      WHERE ${alcanceReserva()}
+    ),
+    pagos_dia AS (
+      SELECT
+        coalesce(sum(p.monto_centavos), 0)::bigint AS ventas_centavos,
+        coalesce(sum(ra.cantidad), 0)::int AS asientos_vendidos,
+        count(*)::int AS reservas_confirmadas
+      FROM reservas_alcance ra
+      JOIN transporte.pagos p ON p.reserva_id = ra.id
+      WHERE p.confirmado_at IS NOT NULL
+        AND (p.confirmado_at AT TIME ZONE 'America/Guayaquil')::date = $1::date
+    )
+    SELECT
+      pd.ventas_centavos,
+      pd.asientos_vendidos,
+      pd.reservas_confirmadas,
+      (
+        SELECT count(*)::int
+        FROM reservas_alcance ra
+        JOIN LATERAL (
+          SELECT x.id FROM transporte.intentos_pago x
+          WHERE x.reserva_id = ra.id
+          ORDER BY x.created_at DESC LIMIT 1
+        ) i ON true
+        JOIN transporte.comprobantes cp ON cp.intento_id = i.id
+        WHERE cp.estado = 'EN_REVISION'
+      ) AS comprobantes_pendientes
+    FROM pagos_dia pd`,
+    valores: [fecha] as unknown[],
+  };
+}
+
+export function sqlComprobantesPendientesOficina(limite = 50) {
+  const lim = Math.max(1, Math.min(200, Math.trunc(limite)));
+  return {
+    sql: `WITH pendientes_base AS MATERIALIZED (
+      SELECT
+        cp.id AS comprobante_id,
+        r.id AS reserva_id,
+        r.viaje_id,
+        r.cliente_id,
+        r.origen_orden,
+        r.destino_orden,
+        i.total_centavos AS reportado_centavos
+      FROM transporte.comprobantes cp
+      JOIN transporte.intentos_pago i ON i.id = cp.intento_id
+      JOIN transporte.reservas r ON r.id = i.reserva_id
+      WHERE cp.estado = 'EN_REVISION'
+        AND ${alcanceReserva()}
+        AND i.id = (
+          SELECT x.id FROM transporte.intentos_pago x
+          WHERE x.reserva_id = r.id
+          ORDER BY x.created_at DESC LIMIT 1
+        )
+      ORDER BY cp.created_at DESC, r.created_at DESC
+      LIMIT ${lim}
+    )
+    SELECT
+      pb.comprobante_id,
+      pb.reserva_id,
+      c.codigo AS compra_codigo,
+      coalesce(
+        (
+          SELECT p.nombres || ' ' || p.apellidos
+          FROM transporte.pasajeros p
+          JOIN transporte.reserva_asientos ra ON ra.id = p.reserva_asiento_id
+          WHERE ra.reserva_id = pb.reserva_id
+          ORDER BY ra.created_at, ra.id LIMIT 1
+        ),
+        u.nombres || ' ' || u.apellidos
+      ) AS cliente,
+      origen.nombre || ' → ' || destino.nombre AS ruta,
+      pb.reportado_centavos
+    FROM pendientes_base pb
+    JOIN transporte.viajes v ON v.id = pb.viaje_id
+    JOIN transporte.frecuencias f ON f.id = v.frecuencia_id
+    JOIN transporte.ruta_paradas po ON po.ruta_id = f.ruta_id AND po.orden = pb.origen_orden
+    JOIN transporte.ruta_paradas pd ON pd.ruta_id = f.ruta_id AND pd.orden = pb.destino_orden
+    JOIN transporte.terminales tor ON tor.id = po.terminal_id
+    JOIN transporte.ciudades origen ON origen.id = tor.ciudad_id
+    JOIN transporte.terminales tde ON tde.id = pd.terminal_id
+    JOIN transporte.ciudades destino ON destino.id = tde.ciudad_id
+    JOIN transporte.usuarios u ON u.id = pb.cliente_id
+    LEFT JOIN transporte.compras c ON c.reserva_id = pb.reserva_id`,
+    valores: [] as unknown[],
+  };
+}
+
 export async function listarReservas(
   db: PoolClient,
   historial = false,

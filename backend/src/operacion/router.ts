@@ -1,5 +1,6 @@
 import { registrarExtras } from './consultasExtras';
 import { detectarConflictosEnLote } from './loteAsignaciones';
+import { registrarRutasPersonal } from './personalRouter';
 import {
   normalizarReglasJornada,
   planificarRotacionEscalonada,
@@ -101,6 +102,37 @@ function haySolapeMs(inicioA: number, finA: number, inicioB: number, finB: numbe
   return inicioA < finB && inicioB < finA;
 }
 
+function validarTripulacionViaje(
+  conductor: string | null,
+  conductorSecundario: string | null,
+  conductoresValidos: ReadonlySet<string>,
+  indispConductorRows: ReadonlyArray<{ conductor_id: string; desde: string; hasta: string }>,
+  viajesVentanaRows: ReadonlyArray<{ conductor_id?: string | null; conductor_secundario_id?: string | null; salida: string; liberacion_bus: string }>,
+  salidaMs: number,
+  liberacionMs: number,
+) {
+  if (conductor && conductorSecundario) {
+    exigir(conductor !== conductorSecundario, 'El conductor principal y el segundo conductor deben ser personas distintas.');
+  }
+  for (const [etiqueta, cid] of [
+    ['conductor principal', conductor],
+    ['segundo conductor', conductorSecundario],
+  ] as const) {
+    if (!cid) continue;
+    exigir(conductoresValidos.has(cid), `El ${etiqueta} debe ser personal activo de esta cooperativa.`);
+    const indisp = indispConductorRows.some(
+      (i) => i.conductor_id === cid && haySolapeMs(Date.parse(i.desde), Date.parse(i.hasta), salidaMs, liberacionMs),
+    );
+    exigir(!indisp, `El ${etiqueta} está en descanso o indisponible en ese horario.`);
+    const ocupado = viajesVentanaRows.some(
+      (v) =>
+        (v.conductor_id === cid || v.conductor_secundario_id === cid) &&
+        haySolapeMs(Date.parse(v.salida), Date.parse(v.liberacion_bus), salidaMs, liberacionMs),
+    );
+    exigir(!ocupado, `El ${etiqueta} ya tiene otra asignación en ese horario.`);
+  }
+}
+
 async function catalogo(db: PoolClient, c: string, desde: string, hasta: string, vista = 'completo') {
   exigir(VISTAS_PERMITIDAS.has(vista), 'Vista no válida.');
   const esCompleto = vista === 'completo';
@@ -133,6 +165,7 @@ async function catalogo(db: PoolClient, c: string, desde: string, hasta: string,
     impuestos,
     conductores,
     indisponibilidades,
+    indisponibilidadesConductor,
     permisosRaw,
   ] = await consultarLote(db, [
     {
@@ -160,6 +193,7 @@ async function catalogo(db: PoolClient, c: string, desde: string, hasta: string,
     necesitaBuses
       ? {
           sql: `SELECT b.id,b.unidad,b.placa,b.grupo_id,b.activo,
+            b.conductor_principal_id,b.conductor_secundario_id,
             (SELECT id FROM transporte.planos p WHERE p.bus_id=b.id AND p.publicado AND EXISTS(SELECT 1 FROM transporte.plano_celdas pc WHERE pc.plano_id=p.id AND pc.tipo='ASIENTO' AND pc.activa) ORDER BY numero_version DESC LIMIT 1) plano_id,
             EXISTS(SELECT 1 FROM transporte.planos p JOIN transporte.plano_celdas pc ON pc.plano_id=p.id WHERE p.bus_id=b.id AND pc.tipo='PUERTA' AND pc.activa) tiene_puertas
             FROM transporte.buses b WHERE b.cooperativa_id=$1 ORDER BY unidad`,
@@ -168,7 +202,7 @@ async function catalogo(db: PoolClient, c: string, desde: string, hasta: string,
       : vacia,
     necesitaViajes
       ? {
-          sql: `SELECT v.id,v.frecuencia_id,v.bus_id,v.plano_id,v.conductor_id,
+          sql: `SELECT v.id,v.frecuencia_id,v.bus_id,v.plano_id,v.conductor_id,v.conductor_secundario_id,
             CASE WHEN v.estado='PUBLICADO' AND v.salida<=now() AND v.llegada>now() THEN 'EN_RUTA' ELSE v.estado END AS estado,
             v.version,v.salida,v.llegada,v.liberacion_bus,
             to_char(v.salida AT TIME ZONE 'America/Guayaquil','YYYY-MM-DD') fecha,
@@ -267,6 +301,12 @@ async function catalogo(db: PoolClient, c: string, desde: string, hasta: string,
           valores: [c, desde, hasta],
         }
       : vacia,
+    necesitaIndisponibilidades
+      ? {
+          sql: 'SELECT id,conductor_id,desde,hasta,motivo FROM transporte.indisponibilidades_conductor WHERE cooperativa_id=$1 AND hasta>=$2::date AND desde<($3::date+1) ORDER BY desde',
+          valores: [c, desde, hasta],
+        }
+      : vacia,
     { sql: "SELECT transporte.puede('operacion.admin',$1) operacion,transporte.puede('tarifas.admin',$1) tarifas", valores: [c] },
   ]);
 
@@ -290,6 +330,7 @@ async function catalogo(db: PoolClient, c: string, desde: string, hasta: string,
     impuestos: impuestos as any[],
     conductores: conductores as any[],
     indisponibilidades: indisponibilidades as any[],
+    indisponibilidadesConductor: indisponibilidadesConductor as any[],
     permisos,
   };
 }
@@ -634,7 +675,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
           const data = await catalogo(db, c, r.desde, r.hasta, 'planificacion');
           const viajesVentana = (
             await db.query(
-              `SELECT bus_id,frecuencia_id,salida,liberacion_bus,to_char(salida AT TIME ZONE 'America/Guayaquil','YYYY-MM-DD') fecha
+              `SELECT bus_id,frecuencia_id,conductor_id,conductor_secundario_id,salida,liberacion_bus,to_char(salida AT TIME ZONE 'America/Guayaquil','YYYY-MM-DD') fecha
                FROM transporte.viajes
                WHERE cooperativa_id=$1
                  AND estado IN ('BORRADOR','PUBLICADO','EN_RUTA','FINALIZADO')
@@ -725,7 +766,42 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
           });
           exigir(propuestas.length <= 100, 'Reduce el intervalo para generar como máximo 100 asignaciones.');
 
-          return { propuestas, avisos, paradasPorDia, reglas };
+          const busesTitularPorId = new Map<string, { p: string | null; s: string | null }>(
+            data.buses.map((b: any) => [b.id, { p: b.conductor_principal_id ?? null, s: b.conductor_secundario_id ?? null }]),
+          );
+          const conductoresActivosSet = new Set<string>(data.conductores.map((x: any) => x.id));
+          const intervalosOcupadosPorConductor = new Map<string, Array<{ ini: number; fin: number }>>();
+          const registrarIntervalo = (cid: string | null | undefined, ini: number, fin: number) => {
+            if (!cid) return;
+            const arr = intervalosOcupadosPorConductor.get(cid) ?? [];
+            arr.push({ ini, fin });
+            intervalosOcupadosPorConductor.set(cid, arr);
+          };
+          for (const v of conflictosEnRango) {
+            const ini = Date.parse(v.salida), fin = Date.parse(v.liberacion_bus);
+            registrarIntervalo(v.conductor_id, ini, fin);
+            registrarIntervalo(v.conductor_secundario_id, ini, fin);
+          }
+          for (const ind of (data.indisponibilidadesConductor ?? []) as any[]) {
+            registrarIntervalo(ind.conductor_id, Date.parse(ind.desde), Date.parse(ind.hasta));
+          }
+          const conductorDisponibleParaSlot = (cid: string | null, ini: number, fin: number): string | null => {
+            if (!cid || !conductoresActivosSet.has(cid)) return null;
+            const listaOcupado = intervalosOcupadosPorConductor.get(cid) ?? [];
+            if (listaOcupado.some((rango) => haySolapeMs(rango.ini, rango.fin, ini, fin))) return null;
+            return cid;
+          };
+          const propuestasConTripulacion = propuestas.map((prop: any) => {
+            const tit = busesTitularPorId.get(prop.busId);
+            const ini = Date.parse(prop.salida), fin = Date.parse(prop.liberacion);
+            const principal = conductorDisponibleParaSlot(tit?.p ?? null, ini, fin);
+            if (principal) registrarIntervalo(principal, ini, fin);
+            const secundario = conductorDisponibleParaSlot(tit?.s && tit.s !== principal ? tit.s : null, ini, fin);
+            if (secundario) registrarIntervalo(secundario, ini, fin);
+            return { ...prop, conductorId: principal, conductorSecundarioId: secundario };
+          });
+
+          return { propuestas: propuestasConTripulacion, avisos, paradasPorDia, reglas };
         }),
       );
     } catch (e) {
@@ -756,13 +832,21 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
             frecuenciaId: uuid(entrada.frecuenciaId),
             busId: uuid(entrada.busId),
             conductor: entrada.conductorId ? uuid(entrada.conductorId) : null,
+            conductorSecundario: entrada.conductorSecundarioId ? uuid(entrada.conductorSecundarioId) : null,
+            heredarTripulacion: entrada.heredarTripulacion === true && entrada.conductorId === undefined && entrada.conductorSecundarioId === undefined,
           };
         });
 
         const editIds = normalizadas.filter((x) => x.id).map((x) => x.id as string);
         const uniqueBusIds = [...new Set(normalizadas.map((x) => x.busId))];
         const uniqueFreqIds = [...new Set(normalizadas.map((x) => x.frecuenciaId))];
-        const uniqueConductores = [...new Set(normalizadas.map((x) => x.conductor).filter((x): x is string => Boolean(x)))];
+        const uniqueConductoresDirectos = [
+          ...new Set(
+            normalizadas
+              .flatMap((x) => [x.conductor, x.conductorSecundario])
+              .filter((x): x is string => Boolean(x)),
+          ),
+        ];
 
         if (editIds.length) {
           const borradoresLockedRes = await db.query(
@@ -791,6 +875,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
           freqGrupoRows,
           descansoRows,
           indispRows,
+          indispConductorRows,
           viajesVentanaRows,
           conductoresRows,
         ] = await consultarLote(db, [
@@ -800,7 +885,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
             valores: [cooperativaId],
           },
           {
-            sql: `SELECT b.id,b.unidad,b.activo,b.grupo_id,
+            sql: `SELECT b.id,b.unidad,b.activo,b.grupo_id,b.conductor_principal_id,b.conductor_secundario_id,
                   EXISTS(SELECT 1 FROM transporte.planos p WHERE p.bus_id=b.id AND p.publicado AND EXISTS(SELECT 1 FROM transporte.plano_celdas pc WHERE pc.plano_id=p.id AND pc.tipo='ASIENTO' AND pc.activa)) tiene_plano
                   FROM transporte.buses b WHERE b.cooperativa_id=$1`,
             valores: [cooperativaId],
@@ -834,7 +919,12 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
             valores: [uniqueBusIds, fechasOrdenadas[0], fechasOrdenadas[fechasOrdenadas.length - 1]],
           },
           {
-            sql: `SELECT id,frecuencia_id,bus_id,conductor_id,salida,liberacion_bus,
+            sql: `SELECT conductor_id,desde,hasta FROM transporte.indisponibilidades_conductor
+                  WHERE cooperativa_id=$1 AND hasta >= $2::date AND desde < ($3::date + 1)`,
+            valores: [cooperativaId, fechasOrdenadas[0], fechasOrdenadas[fechasOrdenadas.length - 1]],
+          },
+          {
+            sql: `SELECT id,frecuencia_id,bus_id,conductor_id,conductor_secundario_id,salida,liberacion_bus,
                   to_char(salida AT TIME ZONE 'America/Guayaquil','YYYY-MM-DD') fecha
                   FROM transporte.viajes
                   WHERE cooperativa_id=$1
@@ -844,15 +934,14 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
                     AND (salida AT TIME ZONE 'America/Guayaquil')::date BETWEEN $3::date AND $4::date`,
             valores: [cooperativaId, editIds, minVentana, maxVentana],
           },
-          uniqueConductores.length
-            ? {
-                sql: `SELECT m.usuario_id id FROM transporte.membresias m
-                      JOIN transporte.roles r ON r.id=m.rol_id JOIN transporte.usuarios u ON u.id=m.usuario_id
-                      WHERE m.cooperativa_id=$1 AND m.usuario_id=ANY($2::uuid[]) AND m.activa AND u.activo AND r.codigo='PERSONAL_BUS'`,
-                valores: [cooperativaId, uniqueConductores],
-              }
-            : { sql: 'SELECT 1 WHERE false', valores: [] },
+          {
+            sql: `SELECT DISTINCT m.usuario_id id FROM transporte.membresias m
+                  JOIN transporte.roles r ON r.id=m.rol_id JOIN transporte.usuarios u ON u.id=m.usuario_id
+                  WHERE m.cooperativa_id=$1 AND m.activa AND u.activo AND r.codigo='PERSONAL_BUS'`,
+            valores: [cooperativaId],
+          },
         ]);
+        void uniqueConductoresDirectos;
 
         const busesPorId = new Map<string, any>(busesCoopRows.map((r) => [r.id, r]));
         const totalBusesActivosConPlano = busesCoopRows.filter((b) => b.activo && b.tiene_plano).length;
@@ -875,6 +964,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
           frecuenciaId: string;
           busId: string;
           conductor: string | null;
+          conductorSecundario: string | null;
           planoId: string;
           salida: string;
           llegada: string;
@@ -921,22 +1011,26 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
           );
           exigir(!viajeConflicto, 'Ya existe una salida de esa frecuencia o un horario ocupado para el bus (incluye 30 minutos de margen).');
 
-          if (item.conductor) {
-            exigir(conductoresValidos.has(item.conductor), 'El conductor debe ser personal activo de esta cooperativa.');
-            const conductorOcupado = viajesVentanaRows.some(
-              (v) =>
-                v.conductor_id === item.conductor &&
-                haySolapeMs(Date.parse(v.salida), Date.parse(v.liberacion_bus), tiempos.salidaMs, tiempos.liberacionMs),
-            );
-            exigir(!conductorOcupado, 'El conductor ya tiene otra asignación en ese horario.');
-          }
+          const conductorFinal = item.heredarTripulacion ? (b.conductor_principal_id ?? null) : item.conductor;
+          const conductorSecFinal = item.heredarTripulacion ? (b.conductor_secundario_id ?? null) : item.conductorSecundario;
+
+          validarTripulacionViaje(
+            conductorFinal,
+            conductorSecFinal,
+            conductoresValidos,
+            indispConductorRows as any[],
+            viajesVentanaRows as any[],
+            tiempos.salidaMs,
+            tiempos.liberacionMs,
+          );
 
           verificadas.push({
             id: item.id,
             dia: item.dia,
             frecuenciaId: item.frecuenciaId,
             busId: item.busId,
-            conductor: item.conductor,
+            conductor: conductorFinal,
+            conductorSecundario: conductorSecFinal,
             planoId: planoId!,
             salida: tiempos.salida,
             llegada: tiempos.llegada,
@@ -985,7 +1079,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
         const inserts = verificadas.filter((v) => v.id === null);
         const viajesPorClave = new Map<string, any>();
 
-        const SELECT_VIAJE_FILA = `id,frecuencia_id,bus_id,plano_id,conductor_id,estado,version,salida,llegada,liberacion_bus,
+        const SELECT_VIAJE_FILA = `id,frecuencia_id,bus_id,plano_id,conductor_id,conductor_secundario_id,estado,version,salida,llegada,liberacion_bus,
           to_char(salida AT TIME ZONE 'America/Guayaquil','YYYY-MM-DD') fecha,
           to_char(salida AT TIME ZONE 'America/Guayaquil','HH24:MI') hora`;
 
@@ -996,17 +1090,17 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
               `WITH upd AS (
                  UPDATE transporte.viajes v
                  SET frecuencia_id=u.fid,bus_id=u.bid,plano_id=u.pid,salida=u.salida,llegada=u.llegada,
-                     liberacion_bus=u.lib,conductor_id=u.cid,version=v.version+1,updated_at=now()
-                 FROM unnest($2::uuid[],$3::uuid[],$4::uuid[],$5::uuid[],$6::timestamptz[],$7::timestamptz[],$8::timestamptz[],$9::uuid[])
-                   AS u(id,fid,bid,pid,salida,llegada,lib,cid)
+                     liberacion_bus=u.lib,conductor_id=u.cid,conductor_secundario_id=u.csid,version=v.version+1,updated_at=now()
+                 FROM unnest($2::uuid[],$3::uuid[],$4::uuid[],$5::uuid[],$6::timestamptz[],$7::timestamptz[],$8::timestamptz[],$9::uuid[],$10::uuid[])
+                   AS u(id,fid,bid,pid,salida,llegada,lib,cid,csid)
                  WHERE v.id=u.id AND v.cooperativa_id=$1
                  RETURNING ${SELECT_VIAJE_FILA}
                ),
                ins AS (
-                 INSERT INTO transporte.viajes(cooperativa_id,frecuencia_id,bus_id,plano_id,salida,llegada,liberacion_bus,conductor_id)
-                 SELECT $1,u.fid,u.bid,u.pid,u.salida,u.llegada,u.lib,u.cid
-                 FROM unnest($10::uuid[],$11::uuid[],$12::uuid[],$13::timestamptz[],$14::timestamptz[],$15::timestamptz[],$16::uuid[])
-                   AS u(fid,bid,pid,salida,llegada,lib,cid)
+                 INSERT INTO transporte.viajes(cooperativa_id,frecuencia_id,bus_id,plano_id,salida,llegada,liberacion_bus,conductor_id,conductor_secundario_id)
+                 SELECT $1,u.fid,u.bid,u.pid,u.salida,u.llegada,u.lib,u.cid,u.csid
+                 FROM unnest($11::uuid[],$12::uuid[],$13::uuid[],$14::timestamptz[],$15::timestamptz[],$16::timestamptz[],$17::uuid[],$18::uuid[])
+                   AS u(fid,bid,pid,salida,llegada,lib,cid,csid)
                  RETURNING ${SELECT_VIAJE_FILA}
                )
                SELECT * FROM upd UNION ALL SELECT * FROM ins`,
@@ -1020,6 +1114,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
                 updates.map((x) => x.llegada),
                 updates.map((x) => x.liberacion),
                 updates.map((x) => x.conductor),
+                updates.map((x) => x.conductorSecundario),
                 inserts.map((x) => x.frecuenciaId),
                 inserts.map((x) => x.busId),
                 inserts.map((x) => x.planoId),
@@ -1027,6 +1122,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
                 inserts.map((x) => x.llegada),
                 inserts.map((x) => x.liberacion),
                 inserts.map((x) => x.conductor),
+                inserts.map((x) => x.conductorSecundario),
               ],
             )
           ).rows;
@@ -1035,9 +1131,9 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
             await db.query(
               `UPDATE transporte.viajes v
                SET frecuencia_id=u.fid,bus_id=u.bid,plano_id=u.pid,salida=u.salida,llegada=u.llegada,
-                   liberacion_bus=u.lib,conductor_id=u.cid,version=v.version+1,updated_at=now()
-               FROM unnest($2::uuid[],$3::uuid[],$4::uuid[],$5::uuid[],$6::timestamptz[],$7::timestamptz[],$8::timestamptz[],$9::uuid[])
-                 AS u(id,fid,bid,pid,salida,llegada,lib,cid)
+                   liberacion_bus=u.lib,conductor_id=u.cid,conductor_secundario_id=u.csid,version=v.version+1,updated_at=now()
+               FROM unnest($2::uuid[],$3::uuid[],$4::uuid[],$5::uuid[],$6::timestamptz[],$7::timestamptz[],$8::timestamptz[],$9::uuid[],$10::uuid[])
+                 AS u(id,fid,bid,pid,salida,llegada,lib,cid,csid)
                WHERE v.id=u.id AND v.cooperativa_id=$1
                RETURNING ${SELECT_VIAJE_FILA}`,
               [
@@ -1050,16 +1146,17 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
                 updates.map((x) => x.llegada),
                 updates.map((x) => x.liberacion),
                 updates.map((x) => x.conductor),
+                updates.map((x) => x.conductorSecundario),
               ],
             )
           ).rows;
         } else if (inserts.length > 0) {
           guardadasRows = (
             await db.query(
-              `INSERT INTO transporte.viajes(cooperativa_id,frecuencia_id,bus_id,plano_id,salida,llegada,liberacion_bus,conductor_id)
-               SELECT $1,u.fid,u.bid,u.pid,u.salida,u.llegada,u.lib,u.cid
-               FROM unnest($2::uuid[],$3::uuid[],$4::uuid[],$5::timestamptz[],$6::timestamptz[],$7::timestamptz[],$8::uuid[])
-                 AS u(fid,bid,pid,salida,llegada,lib,cid)
+              `INSERT INTO transporte.viajes(cooperativa_id,frecuencia_id,bus_id,plano_id,salida,llegada,liberacion_bus,conductor_id,conductor_secundario_id)
+               SELECT $1,u.fid,u.bid,u.pid,u.salida,u.llegada,u.lib,u.cid,u.csid
+               FROM unnest($2::uuid[],$3::uuid[],$4::uuid[],$5::timestamptz[],$6::timestamptz[],$7::timestamptz[],$8::uuid[],$9::uuid[])
+                 AS u(fid,bid,pid,salida,llegada,lib,cid,csid)
                RETURNING ${SELECT_VIAJE_FILA}`,
               [
                 cooperativaId,
@@ -1070,6 +1167,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
                 inserts.map((x) => x.llegada),
                 inserts.map((x) => x.liberacion),
                 inserts.map((x) => x.conductor),
+                inserts.map((x) => x.conductorSecundario),
               ],
             )
           ).rows;
@@ -1109,7 +1207,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
 
         const borradoresRows = (
           await db.query(
-            `SELECT id,estado,version,frecuencia_id,bus_id,plano_id,conductor_id,salida,llegada,liberacion_bus,
+            `SELECT id,estado,version,frecuencia_id,bus_id,plano_id,conductor_id,conductor_secundario_id,salida,llegada,liberacion_bus,
               to_char(salida AT TIME ZONE 'America/Guayaquil','YYYY-MM-DD') fecha
              FROM transporte.viajes WHERE cooperativa_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
             [cooperativaId, uniqueDraftIds],
@@ -1130,7 +1228,13 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
 
         const uniqueBusIds = [...new Set(borradoresRows.map((r) => r.bus_id as string))];
         const uniqueFreqIds = [...new Set(borradoresRows.map((r) => r.frecuencia_id as string))];
-        const uniqueConductores = [...new Set(borradoresRows.map((r) => r.conductor_id as string | null).filter((x): x is string => Boolean(x)))];
+        const uniqueConductores = [
+          ...new Set(
+            borradoresRows
+              .flatMap((r) => [r.conductor_id as string | null, r.conductor_secundario_id as string | null])
+              .filter((x): x is string => Boolean(x)),
+          ),
+        ];
         const fechasOrdenadas = borradoresRows.map((r) => r.fecha as string).sort();
         const minVentana = sumarDiasIso(fechasOrdenadas[0], -45);
         const maxVentana = sumarDiasIso(fechasOrdenadas[fechasOrdenadas.length - 1], 45);
@@ -1143,6 +1247,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
           freqGrupoRows,
           descansoRows,
           indispRows,
+          indispConductorRows,
           viajesVentanaRows,
           conductoresRows,
           tarifaFaltanteRows,
@@ -1187,7 +1292,12 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
             valores: [uniqueBusIds, fechasOrdenadas[0], fechasOrdenadas[fechasOrdenadas.length - 1]],
           },
           {
-            sql: `SELECT id,frecuencia_id,bus_id,conductor_id,salida,liberacion_bus,
+            sql: `SELECT conductor_id,desde,hasta FROM transporte.indisponibilidades_conductor
+                  WHERE cooperativa_id=$1 AND hasta >= $2::date AND desde < ($3::date + 1)`,
+            valores: [cooperativaId, fechasOrdenadas[0], fechasOrdenadas[fechasOrdenadas.length - 1]],
+          },
+          {
+            sql: `SELECT id,frecuencia_id,bus_id,conductor_id,conductor_secundario_id,salida,liberacion_bus,
                   to_char(salida AT TIME ZONE 'America/Guayaquil','YYYY-MM-DD') fecha
                   FROM transporte.viajes
                   WHERE cooperativa_id=$1
@@ -1284,22 +1394,21 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
               new Date(viaje.liberacion_bus).toISOString() === tiempos.liberacion,
             'La frecuencia o el plano del bus cambió. Vuelve a guardar el borrador antes de publicar.',
           );
-          if (viaje.conductor_id) {
-            exigir(conductoresValidos.has(viaje.conductor_id), 'El conductor debe ser personal activo de esta cooperativa.');
-            exigir(
-              !viajesVentanaRows.some(
-                (v) =>
-                  v.conductor_id === viaje.conductor_id &&
-                  haySolapeMs(Date.parse(v.salida), Date.parse(v.liberacion_bus), tiempos.salidaMs, tiempos.liberacionMs),
-              ),
-              'El conductor ya tiene otra asignación en ese horario.',
-            );
-          }
+          validarTripulacionViaje(
+            viaje.conductor_id ?? null,
+            viaje.conductor_secundario_id ?? null,
+            conductoresValidos,
+            indispConductorRows as any[],
+            viajesVentanaRows as any[],
+            tiempos.salidaMs,
+            tiempos.liberacionMs,
+          );
           return {
             dia: viaje.fecha as string,
             frecuenciaId: viaje.frecuencia_id as string,
             busId: viaje.bus_id as string,
             conductor: viaje.conductor_id as string | null,
+            conductorSecundario: (viaje.conductor_secundario_id as string | null) ?? null,
             salida: tiempos.salida,
             liberacion: tiempos.liberacion,
           };
@@ -1346,7 +1455,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
             `UPDATE transporte.viajes
              SET estado='PUBLICADO',version=version+1,updated_at=now()
              WHERE cooperativa_id=$1 AND id=ANY($2::uuid[])
-             RETURNING id,frecuencia_id,bus_id,plano_id,conductor_id,estado,version,salida,llegada,liberacion_bus,
+             RETURNING id,frecuencia_id,bus_id,plano_id,conductor_id,conductor_secundario_id,estado,version,salida,llegada,liberacion_bus,
                to_char(salida AT TIME ZONE 'America/Guayaquil','YYYY-MM-DD') fecha,
                to_char(salida AT TIME ZONE 'America/Guayaquil','HH24:MI') hora`,
             [cooperativaId, draftIds],
@@ -1390,6 +1499,7 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
     }
   });
 
+  registrarRutasPersonal(router, contexto);
   registrarExtras(router, contexto, ambito);
 
   router.use((e: unknown, _req: Request, res: express.Response, _next: express.NextFunction) => {

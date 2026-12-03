@@ -118,10 +118,22 @@ export function TripCard({
                 {NOMBRE_CLASE[c] ?? (String(c) === "VIP" ? "VIP" : c)}
               </li>
             ))}
+            {viaje.modalidad === "INTRAPROVINCIAL" && (
+              <li className={`${etiqueta} bg-amber-50 text-amber-900`}>
+                Intraprovincial{viaje.provincia ? ` · ${viaje.provincia}` : ""}
+              </li>
+            )}
             <li
               className={`${etiqueta} ${viaje.tipo_viaje === "DIRECTO" ? "bg-green-50 text-green-800" : "bg-sky-50 text-sky-800"}`}
             >
-              {viaje.tipo_viaje === "DIRECTO" ? "Directo" : "Con paradas"}
+              {viaje.tipo_viaje === "DIRECTO"
+                ? "Directo"
+                : (() => {
+                    const intermedias = (viaje.paradas_total ?? 0) - 2;
+                    if (intermedias === 1) return "1 parada intermedia";
+                    if (intermedias > 1) return `${intermedias} paradas intermedias`;
+                    return "Con paradas";
+                  })()}
             </li>
           </ul>
           <h3

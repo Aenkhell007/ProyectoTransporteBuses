@@ -4,6 +4,15 @@ import { http } from "../../services/http";
 import { useAuth } from "../../features/auth/AuthContext";
 import { accesoPanel } from "../../features/auth/accesoPanel";
 import { destinoTrasLogin } from "../../features/auth/destinoTrasLogin";
+import {
+  crearDecodificadorQr,
+  decodificarQrDesdeArchivo,
+  detenerStream,
+  solicitarStreamCamaraTrasera,
+  traducirErrorCamara,
+  verificarSoporteCamara,
+  type ErrorCamaraDetalle,
+} from "../../features/abordaje/escanerQr";
 
 interface PasajeroAbordaje {
   reservaAsientoId: string;
@@ -50,16 +59,6 @@ interface ViajeAbordaje {
   frecuencia: string;
   unidad: string;
   placa: string;
-}
-
-interface DetectorQr {
-  detect(source: HTMLVideoElement): Promise<Array<{ rawValue?: string }>>;
-}
-
-declare global {
-  interface Window {
-    BarcodeDetector?: new (opts?: { formats?: string[] }) => DetectorQr;
-  }
 }
 
 function ViajesDelChofer() {
@@ -181,8 +180,11 @@ export default function ValidarAbordajePage() {
   const [registrandoId, setRegistrandoId] = useState<string | null>(null);
   const [datos, setDatos] = useState<BoletoAbordaje | null>(null);
   const [error, setError] = useState("");
+  const [errorCamara, setErrorCamara] = useState<ErrorCamaraDetalle | null>(null);
   const [mensaje, setMensaje] = useState("");
   const [camaraActiva, setCamaraActiva] = useState(false);
+  const [motorEscaner, setMotorEscaner] = useState<"nativo" | "compatible" | null>(null);
+  const [leyendoFoto, setLeyendoFoto] = useState(false);
 
   const solicitudActiva = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -190,22 +192,30 @@ export default function ValidarAbordajePage() {
   const clavesAbordaje = useRef<Map<string, string>>(new Map());
 
   const detenerCamara = useCallback(() => {
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) track.stop();
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
+    detenerStream(streamRef.current, videoRef.current);
+    streamRef.current = null;
+    setMotorEscaner(null);
     setCamaraActiva(false);
   }, []);
 
-  useEffect(() => () => detenerCamara(), [detenerCamara]);
+  useEffect(() => {
+    const liberarAlOcultar = () => {
+      if (document.hidden) detenerCamara();
+    };
+    window.addEventListener("pagehide", detenerCamara);
+    document.addEventListener("visibilitychange", liberarAlOcultar);
+    return () => {
+      window.removeEventListener("pagehide", detenerCamara);
+      document.removeEventListener("visibilitychange", liberarAlOcultar);
+      detenerCamara();
+    };
+  }, [detenerCamara]);
 
   const consultarQr = useCallback(async (raw: string) => {
     if (solicitudActiva.current) return;
     setDatos(null);
     setMensaje("");
+    setErrorCamara(null);
     const coincidencia = raw.trim().match(UUID);
     if (!coincidencia) {
       setError("Ingresa o escanea un código QR válido de boleto (UUID).");
@@ -235,44 +245,53 @@ export default function ValidarAbordajePage() {
     let temporizador: number | undefined;
 
     async function iniciarEscaneo() {
-      if (!navigator.mediaDevices?.getUserMedia || !window.BarcodeDetector) {
-        setError("Este navegador no admite lectura QR directa por cámara. Usa un escáner USB o pega el UUID.");
+      const soporte = verificarSoporteCamara();
+      if (!soporte.ok) {
+        setErrorCamara({ motivo: soporte.motivo, pasos: soporte.pasos });
         detenerCamara();
         return;
       }
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        const [stream, decodificador] = await Promise.all([
+          solicitarStreamCamaraTrasera(navigator.mediaDevices),
+          crearDecodificadorQr(),
+        ]);
         if (cancelado) {
-          for (const t of stream.getTracks()) t.stop();
+          detenerStream(stream);
           return;
         }
         streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
+        setMotorEscaner(decodificador.motor);
+        const video = videoRef.current;
+        if (video) {
+          video.setAttribute("playsinline", "true");
+          video.setAttribute("webkit-playsinline", "true");
+          video.muted = true;
+          video.srcObject = stream;
+          await video.play();
         }
-        const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
         const detectar = async () => {
           if (cancelado || !videoRef.current) return;
           try {
-            if (videoRef.current.readyState >= 2) {
-              const encontrados = await detector.detect(videoRef.current);
-              const raw = encontrados[0]?.rawValue?.trim();
-              if (!cancelado && raw && UUID.test(raw)) {
-                detenerCamara();
-                void consultarQr(raw);
-                return;
-              }
+            const raw = await decodificador.detectarEnVideo(videoRef.current);
+            if (!cancelado && raw && UUID.test(raw)) {
+              detenerCamara();
+              void consultarQr(raw);
+              return;
             }
           } catch {
-            // Reintentar en el siguiente ciclo.
+            // Continuar en el siguiente ciclo.
           }
-          temporizador = window.setTimeout(() => void detectar(), 350);
+          if (!cancelado) {
+            temporizador = window.setTimeout(() => void detectar(), 220);
+          }
         };
-        temporizador = window.setTimeout(() => void detectar(), 350);
-      } catch {
-        setError("No se pudo acceder a la cámara. Concede permiso o usa el ingreso manual del código QR.");
-        detenerCamara();
+        temporizador = window.setTimeout(() => void detectar(), 220);
+      } catch (err) {
+        if (!cancelado) {
+          setErrorCamara(traducirErrorCamara(err));
+          detenerCamara();
+        }
       }
     }
 
@@ -280,9 +299,30 @@ export default function ValidarAbordajePage() {
     return () => {
       cancelado = true;
       if (temporizador !== undefined) window.clearTimeout(temporizador);
-      detenerCamara();
+      detenerStream(streamRef.current, videoRef.current);
+      streamRef.current = null;
     };
   }, [camaraActiva, consultarQr, detenerCamara]);
+
+  async function manejarFotoQr(archivo: File | null) {
+    if (!archivo) return;
+    detenerCamara();
+    setError("");
+    setErrorCamara(null);
+    setLeyendoFoto(true);
+    try {
+      const raw = await decodificarQrDesdeArchivo(archivo);
+      if (!raw || !UUID.test(raw)) {
+        setError("No se encontró un código QR de boleto legible en la imagen. Acerca la cámara e inténtalo de nuevo.");
+        return;
+      }
+      await consultarQr(raw);
+    } catch {
+      setError("No pudimos procesar la fotografía seleccionada.");
+    } finally {
+      setLeyendoFoto(false);
+    }
+  }
 
   async function confirmarAbordaje(reservaAsientoId: string) {
     if (!datos || solicitudActiva.current) return;
@@ -356,22 +396,77 @@ export default function ValidarAbordajePage() {
             Escanea el QR del boleto PDF o del pase en Google Wallet para verificar y confirmar el ingreso al bus.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => (camaraActiva ? detenerCamara() : setCamaraActiva(true))}
-          className={`min-h-11 rounded-md px-4 py-2 text-sm font-semibold text-white transition ${
-            camaraActiva ? "bg-slate-700 hover:bg-slate-800" : "bg-[#08064e] hover:bg-[#101070]"
-          }`}
-        >
-          {camaraActiva ? "Detener cámara" : "Escanear QR con cámara"}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (camaraActiva) {
+                detenerCamara();
+              } else {
+                setError("");
+                setErrorCamara(null);
+                setCamaraActiva(true);
+              }
+            }}
+            className={`min-h-11 rounded-md px-4 py-2 text-sm font-semibold text-white transition ${
+              camaraActiva ? "bg-slate-700 hover:bg-slate-800" : "bg-[#08064e] hover:bg-[#101070]"
+            }`}
+          >
+            {camaraActiva ? "Detener cámara" : "Escanear QR con cámara"}
+          </button>
+          <label className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-[#08035b] hover:bg-slate-50">
+            {leyendoFoto ? "Leyendo imagen…" : "Escanear desde foto"}
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              disabled={leyendoFoto || buscando || registrandoId !== null}
+              className="sr-only"
+              onChange={(e) => {
+                void manejarFotoQr(e.target.files?.[0] ?? null);
+                e.target.value = "";
+              }}
+            />
+          </label>
+        </div>
       </header>
 
       <ViajesDelChofer />
 
       {camaraActiva && (
-        <div className="overflow-hidden rounded-lg border border-blue-200 bg-black">
-          <video ref={videoRef} playsInline muted className="mx-auto max-h-72 w-full object-contain" />
+        <div className="space-y-2 rounded-lg border border-blue-200 bg-slate-950 p-2">
+          <div className="relative overflow-hidden rounded-md bg-black">
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className="mx-auto max-h-72 w-full object-cover"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 grid place-items-center"
+            >
+              <div className="size-44 rounded-xl border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.38)]" />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-200">
+            <span>
+              Enfoca el código QR dentro del recuadro ·{" "}
+              {motorEscaner === "nativo"
+                ? "Lector nativo"
+                : motorEscaner === "compatible"
+                  ? "Lector compatible (iOS/Android)"
+                  : "Iniciando cámara trasera…"}
+            </span>
+            <button
+              type="button"
+              onClick={detenerCamara}
+              className="rounded bg-white/15 px-2.5 py-1 font-semibold text-white hover:bg-white/25"
+            >
+              Cerrar cámara
+            </button>
+          </div>
         </div>
       )}
 
@@ -402,6 +497,16 @@ export default function ValidarAbordajePage() {
         </button>
       </form>
 
+      {errorCamara && (
+        <div role="alert" className="space-y-1.5 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+          <p className="font-semibold">{errorCamara.motivo}</p>
+          <ol className="list-decimal space-y-1 pl-5 text-xs text-red-800">
+            {errorCamara.pasos.map((paso) => (
+              <li key={paso}>{paso}</li>
+            ))}
+          </ol>
+        </div>
+      )}
       {error && (
         <p role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-800">
           {error}
