@@ -1,4 +1,4 @@
--- Migración 20261207_estado_viaje (SC-2026-035)
+-- Migración 20261209_estado_viaje (SC-2026-035)
 -- Inicio y fin de viaje del chofer desde /abordaje.
 -- No cambia tablas: viajes.estado ya admite 'EN_RUTA' y 'FINALIZADO' (CHECK de 0_base_transporte).
 -- Agrega tres funciones SECURITY DEFINER: el rol PERSONAL_BUS no tiene 'operacion.admin',
