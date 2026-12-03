@@ -134,23 +134,35 @@ export default function AdminLayout({
 
   const esVistaPrevia = ruta.startsWith('/vista-previa/');
 
-  // Precarga silenciosa de catálogos y ámbitos compartidos al entrar al panel (una sola vez en caché, no al cambiar de pestaña).
+  // Precarga silenciosa y diferida de catálogos y ámbitos compartidos al entrar al panel (no compite con la carga inicial de la vista).
   useEffect(() => {
     if (!usuario || esVistaPrevia) return;
-    if (variant === 'cooperativa') {
-      const coopId = identidadActiva?.id ?? '';
-      precargarHttp([
-        '/mikel/ambitos/flota.admin',
-        '/mikel/ambitos/operacion.admin',
-        '/mikel/identidad/ambitos',
-        '/catalogos/ciudades',
-        ...(coopId ? [`/mikel/buses?cooperativaId=${encodeURIComponent(coopId)}`] : []),
-      ]);
-    } else if (variant === 'oficina') {
-      precargarHttp(['/oficina/contexto', '/catalogos/ciudades']);
-    } else if (variant === 'admin') {
-      precargarHttp(['/identidad/administracion', '/catalogos/ciudades']);
+    const ejecutarPrecarga = () => {
+      if (variant === 'cooperativa') {
+        const coopId = identidadActiva?.id ?? '';
+        precargarHttp([
+          '/mikel/ambitos/flota.admin',
+          '/mikel/ambitos/operacion.admin',
+          '/mikel/identidad/ambitos',
+          '/catalogos/ciudades',
+          ...(coopId ? [`/mikel/buses?cooperativaId=${encodeURIComponent(coopId)}`] : []),
+        ]);
+      } else if (variant === 'oficina') {
+        precargarHttp(['/oficina/contexto', '/catalogos/ciudades']);
+      } else if (variant === 'admin') {
+        precargarHttp(['/identidad/administracion', '/catalogos/ciudades']);
+      }
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (win.requestIdleCallback) {
+      const idleId = win.requestIdleCallback(ejecutarPrecarga, { timeout: 1200 });
+      return () => win.cancelIdleCallback?.(idleId);
     }
+    const timer = window.setTimeout(ejecutarPrecarga, 350);
+    return () => window.clearTimeout(timer);
   }, [usuario?.id, variant, identidadActiva?.id, esVistaPrevia]);
 
   // Calentamiento diferido de chunks JS de vistas hermanas en tiempo inactivo.
@@ -288,20 +300,25 @@ export default function AdminLayout({
 
       {masAbierto && (
         <div id={masMenuId} role="menu" aria-label="Más opciones del panel" className="gc-mobile-tabbar__more">
-          {mobileConfig.mas.map((item) => (
-            <NavLink
-              key={item.sub}
-              to={`${homeHref}${item.sub}`}
-              role="menuitem"
-              onMouseEnter={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
-              onFocus={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
-              onTouchStart={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
-              onClick={() => setMasAbierto(false)}
-            >
-              <IconoBiblioteca nombre={item.icono} className="size-4" />
-              <span>{item.label}</span>
-            </NavLink>
-          ))}
+          {mobileConfig.mas.map((item) => {
+            const sufijo = variant === "cooperativa" && identidadActiva?.id && item.sub !== "/abordaje"
+              ? `?cooperativaId=${encodeURIComponent(identidadActiva.id)}`
+              : "";
+            return (
+              <NavLink
+                key={item.sub}
+                to={`${homeHref}${item.sub}${sufijo}`}
+                role="menuitem"
+                onMouseEnter={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
+                onFocus={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
+                onTouchStart={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
+                onClick={() => setMasAbierto(false)}
+              >
+                <IconoBiblioteca nombre={item.icono} className="size-4" />
+                <span>{item.label}</span>
+              </NavLink>
+            );
+          })}
           {mostrarMiCuenta && (
             <NavLink
               to={`${homeHref}/mi-cuenta`}
@@ -331,20 +348,25 @@ export default function AdminLayout({
       )}
 
       <nav className="gc-mobile-tabbar" aria-label="Accesos principales del panel">
-        {mobileConfig.principales.map((item) => (
-          <NavLink
-            key={item.sub || "index"}
-            to={`${homeHref}${item.sub}`}
-            end={item.end}
-            onMouseEnter={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
-            onFocus={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
-            onTouchStart={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
-            onClick={() => setMasAbierto(false)}
-          >
-            <IconoBiblioteca nombre={item.icono} className="size-[18px]" />
-            <span>{item.label}</span>
-          </NavLink>
-        ))}
+        {mobileConfig.principales.map((item) => {
+          const sufijo = variant === "cooperativa" && identidadActiva?.id
+            ? `?cooperativaId=${encodeURIComponent(identidadActiva.id)}`
+            : "";
+          return (
+            <NavLink
+              key={item.sub || "index"}
+              to={`${homeHref}${item.sub}${sufijo}`}
+              end={item.end}
+              onMouseEnter={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
+              onFocus={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
+              onTouchStart={() => precargarDestinoPanel(variant, item.sub, identidadActiva?.id)}
+              onClick={() => setMasAbierto(false)}
+            >
+              <IconoBiblioteca nombre={item.icono} className="size-[18px]" />
+              <span>{item.label}</span>
+            </NavLink>
+          );
+        })}
         <button
           type="button"
           aria-expanded={masAbierto}

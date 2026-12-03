@@ -136,16 +136,18 @@ function validarTripulacionViaje(
 async function catalogo(db: PoolClient, c: string, desde: string, hasta: string, vista = 'completo') {
   exigir(VISTAS_PERMITIDAS.has(vista), 'Vista no válida.');
   const esCompleto = vista === 'completo';
+  const esResumen = vista === 'resumen';
   const necesitaFrecuencias = esCompleto || ['resumen', 'frecuencias', 'planificacion', 'tarifas'].includes(vista);
   const necesitaGrupos = esCompleto || ['resumen', 'frecuencias', 'planificacion', 'tarifas'].includes(vista);
   const necesitaBuses = esCompleto || ['resumen', 'planificacion'].includes(vista);
   const necesitaViajes = esCompleto || ['resumen', 'planificacion'].includes(vista);
-  const necesitaHistorial = necesitaViajes;
+  const necesitaHistorial = esCompleto || vista === 'planificacion';
   const necesitaJornadas = esCompleto || vista === 'planificacion';
   const necesitaTarifas = esCompleto || vista === 'tarifas';
   const necesitaTerminales = esCompleto || vista === 'frecuencias';
   const necesitaConductores = esCompleto || vista === 'planificacion';
-  const necesitaIndisponibilidades = esCompleto || ['resumen', 'planificacion'].includes(vista);
+  const necesitaIndispBus = esCompleto || ['resumen', 'planificacion'].includes(vista);
+  const necesitaIndispConductor = esCompleto || vista === 'planificacion';
   const vacia = { sql: 'SELECT 1 WHERE false', valores: [] as unknown[] };
 
   const [
@@ -179,7 +181,15 @@ async function catalogo(db: PoolClient, c: string, desde: string, hasta: string,
       valores: [c],
     },
     necesitaFrecuencias
-      ? { sql: `${CONSULTA_FRECUENCIA_DETALLE} WHERE f.cooperativa_id=$1 ORDER BY f.codigo`, valores: [c] }
+      ? esResumen
+        ? {
+            sql: `SELECT f.id,f.codigo,to_char(f.hora_salida,'HH24:MI') hora,f.resolucion_ant resolucion,f.tipo_viaje tipo,f.activa,f.version,f.ruta_id,
+              r.nombre ruta,'[]'::jsonb paradas,'[]'::jsonb grupos,false usada,NULL::int costo_base_centavos,NULL::int costo_vip_centavos
+              FROM transporte.frecuencias f JOIN transporte.rutas r ON r.id=f.ruta_id
+              WHERE f.cooperativa_id=$1 ORDER BY f.codigo`,
+            valores: [c],
+          }
+        : { sql: `${CONSULTA_FRECUENCIA_DETALLE} WHERE f.cooperativa_id=$1 ORDER BY f.codigo`, valores: [c] }
       : vacia,
     necesitaGrupos
       ? {
@@ -191,14 +201,22 @@ async function catalogo(db: PoolClient, c: string, desde: string, hasta: string,
         }
       : vacia,
     necesitaBuses
-      ? {
-          sql: `SELECT b.id,b.unidad,b.placa,b.grupo_id,b.activo,
-            b.conductor_principal_id,b.conductor_secundario_id,
-            (SELECT id FROM transporte.planos p WHERE p.bus_id=b.id AND p.publicado AND EXISTS(SELECT 1 FROM transporte.plano_celdas pc WHERE pc.plano_id=p.id AND pc.tipo='ASIENTO' AND pc.activa) ORDER BY numero_version DESC LIMIT 1) plano_id,
-            EXISTS(SELECT 1 FROM transporte.planos p JOIN transporte.plano_celdas pc ON pc.plano_id=p.id WHERE p.bus_id=b.id AND pc.tipo='PUERTA' AND pc.activa) tiene_puertas
-            FROM transporte.buses b WHERE b.cooperativa_id=$1 ORDER BY unidad`,
-          valores: [c],
-        }
+      ? esResumen
+        ? {
+            sql: `SELECT b.id,b.unidad,b.placa,b.grupo_id,b.activo,
+              b.conductor_principal_id,b.conductor_secundario_id,
+              NULL::uuid plano_id,false tiene_puertas
+              FROM transporte.buses b WHERE b.cooperativa_id=$1 ORDER BY unidad`,
+            valores: [c],
+          }
+        : {
+            sql: `SELECT b.id,b.unidad,b.placa,b.grupo_id,b.activo,
+              b.conductor_principal_id,b.conductor_secundario_id,
+              (SELECT id FROM transporte.planos p WHERE p.bus_id=b.id AND p.publicado AND EXISTS(SELECT 1 FROM transporte.plano_celdas pc WHERE pc.plano_id=p.id AND pc.tipo='ASIENTO' AND pc.activa) ORDER BY numero_version DESC LIMIT 1) plano_id,
+              EXISTS(SELECT 1 FROM transporte.planos p JOIN transporte.plano_celdas pc ON pc.plano_id=p.id WHERE p.bus_id=b.id AND pc.tipo='PUERTA' AND pc.activa) tiene_puertas
+              FROM transporte.buses b WHERE b.cooperativa_id=$1 ORDER BY unidad`,
+            valores: [c],
+          }
       : vacia,
     necesitaViajes
       ? {
@@ -295,13 +313,13 @@ async function catalogo(db: PoolClient, c: string, desde: string, hasta: string,
           valores: [c],
         }
       : vacia,
-    necesitaIndisponibilidades
+    necesitaIndispBus
       ? {
           sql: 'SELECT bus_id,desde,hasta,motivo FROM transporte.indisponibilidades_bus WHERE cooperativa_id=$1 AND hasta>=$2::date AND desde<($3::date+1)',
           valores: [c, desde, hasta],
         }
       : vacia,
-    necesitaIndisponibilidades
+    necesitaIndispConductor
       ? {
           sql: 'SELECT id,conductor_id,desde,hasta,motivo FROM transporte.indisponibilidades_conductor WHERE cooperativa_id=$1 AND hasta>=$2::date AND desde<($3::date+1) ORDER BY desde',
           valores: [c, desde, hasta],
@@ -1491,7 +1509,92 @@ export function crearOperacionRouter(contexto: typeof sesion = sesion) {
             'Hay reservas activas. Resuélvelas antes de cancelar.',
           );
           await db.query("UPDATE transporte.viajes SET estado='CANCELADO',version=version+1,updated_at=now() WHERE id=$1", [id]);
+          invalidarCacheCatalogos();
           return { mensaje: 'Salida cancelada. Se conserva el historial.' };
+        }),
+      );
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  router.post('/cancelar-lote', async (req, res, next) => {
+    try {
+      const raw = req.body?.viajes;
+      exigir(Array.isArray(raw) && raw.length > 0 && raw.length <= 100, 'Selecciona entre 1 y 100 salidas para cancelar.');
+      const mapaEntrada = new Map<string, number>();
+      for (const item of raw) {
+        const vid = uuid(item?.id);
+        const ver = entero(item?.version, 1, 1_000_000);
+        if (!mapaEntrada.has(vid)) mapaEntrada.set(vid, ver);
+      }
+      const idsSolicitados = [...mapaEntrada.keys()];
+
+      res.json(
+        await contexto(req, async (db) => {
+          const { id: c } = await ambito(db, req, 'operacion.admin');
+          const viajesRows = (
+            await db.query<{ id: string; estado: string; version: number }>(
+              'SELECT id,estado,version FROM transporte.viajes WHERE cooperativa_id=$1 AND id=ANY($2::uuid[]) FOR UPDATE',
+              [c, idsSolicitados],
+            )
+          ).rows;
+
+          const conReservasRows = viajesRows.length
+            ? (
+                await db.query<{ viaje_id: string }>(
+                  "SELECT DISTINCT viaje_id FROM transporte.reservas WHERE viaje_id=ANY($1::uuid[]) AND estado IN('PENDIENTE','CONFIRMADA')",
+                  [viajesRows.map((x) => x.id)],
+                )
+              ).rows
+            : [];
+          const conReservasSet = new Set(conReservasRows.map((r) => r.viaje_id));
+
+          const cancelables: string[] = [];
+          let omitidosConReservas = 0;
+          let omitidosEstado = idsSolicitados.length - viajesRows.length;
+
+          for (const v of viajesRows) {
+            const versionEsperada = mapaEntrada.get(v.id);
+            if (!['BORRADOR', 'PUBLICADO'].includes(v.estado) || v.version !== versionEsperada) {
+              omitidosEstado += 1;
+              continue;
+            }
+            if (conReservasSet.has(v.id)) {
+              omitidosConReservas += 1;
+              continue;
+            }
+            cancelables.push(v.id);
+          }
+
+          if (cancelables.length > 0) {
+            await db.query(
+              "UPDATE transporte.viajes SET estado='CANCELADO',version=version+1,updated_at=now() WHERE cooperativa_id=$1 AND id=ANY($2::uuid[])",
+              [c, cancelables],
+            );
+            invalidarCacheCatalogos();
+          }
+
+          const detalles: string[] = [];
+          if (omitidosConReservas > 0) {
+            detalles.push(`${omitidosConReservas} con reservas activas`);
+          }
+          if (omitidosEstado > 0) {
+            detalles.push(`${omitidosEstado} ya iniciadas o actualizadas`);
+          }
+          const mensaje =
+            cancelables.length > 0
+              ? `Se cancelaron ${cancelables.length} salida(s).${detalles.length ? ` Se conservaron ${detalles.join(' y ')}.` : ''}`
+              : omitidosConReservas > 0
+                ? 'No se canceló ninguna salida porque todas tienen reservas activas.'
+                : 'No había salidas elegibles para cancelar.';
+
+          return {
+            cancelados: cancelables,
+            omitidosConReservas,
+            omitidosEstado,
+            mensaje,
+          };
         }),
       );
     } catch (e) {
