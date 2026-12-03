@@ -1,7 +1,7 @@
 import "./site-shell.css";
 
 export const APP_VERSION =
-  (import.meta.env?.VITE_APP_VERSION as string | undefined)?.trim() || "v2.0.3";
+  (import.meta.env?.VITE_APP_VERSION as string | undefined)?.trim() || "v2.0.4";
 
 export interface SiteFooterProps {
   brandName?: string;

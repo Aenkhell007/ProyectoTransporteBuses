@@ -11,6 +11,10 @@ import {
 } from './reglasJornada';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import express from 'express';
+import { randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import { crearOperacionRouter } from './router';
 import { fecha, hora, rango, paradas, moneda } from './validacion';
 test('operación: fechas, horas y períodos estrictos',()=>{assert.equal(fecha('2026-11-16'),'2026-11-16');for(const f of ['2026-02-30','2026-13-01','16/11/2026',''])assert.throws(()=>fecha(f));assert.equal(hora('23:59'),'23:59');assert.throws(()=>hora('24:00'));assert.throws(()=>rango('2026-11-30','2026-11-01'));assert.throws(()=>rango('2026-01-01','2026-02-15'));});
 test('operación: paradas únicas, tiempos crecientes e importes sin fracciones de centavo',()=>{assert.equal(paradas([{terminalId:'origen',minutos:0},{terminalId:'destino',minutos:60}]).length,2);assert.throws(()=>paradas([{terminalId:'uno',minutos:0},{terminalId:'uno',minutos:60}]));assert.throws(()=>paradas([{terminalId:'uno',minutos:1},{terminalId:'dos',minutos:60}]));assert.throws(()=>paradas([{terminalId:'uno',minutos:0},{terminalId:'dos',minutos:0}]));assert.equal(moneda('47.60'),4760);for(const v of ['-1','2.001','Infinity','1e3'])assert.throws(()=>moneda(v));});
@@ -328,4 +332,75 @@ test('asignaciones: valida lote amplio sin solapes y detecta cruce en la ultima 
     },
   ];
   assert.throws(() => detectarConflictosEnLote(conCruceFinal), /conductor tiene/);
+});
+
+test('operacion cancelar-lote: valida entrada y omite viajes con reservas activas', async () => {
+  const coopId = randomUUID();
+  const idLibre = randomUUID();
+  const idReservado = randomUUID();
+  const actualizados: string[][] = [];
+
+  const mockDb = {
+    query: async (sql: string, valores: unknown[] = []) => {
+      if (sql.includes('FROM transporte.cooperativas')) {
+        return { rows: [{ id: coopId, nombre: 'Coop Test', bloqueada: false }], rowCount: 1 };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes('SELECT id,estado,version FROM transporte.viajes')) {
+        return {
+          rows: [
+            { id: idLibre, estado: 'PUBLICADO', version: 2 },
+            { id: idReservado, estado: 'PUBLICADO', version: 1 },
+          ],
+          rowCount: 2,
+        };
+      }
+      if (sql.includes('FROM transporte.reservas')) {
+        return { rows: [{ viaje_id: idReservado }], rowCount: 1 };
+      }
+      if (sql.includes("UPDATE transporte.viajes SET estado='CANCELADO'")) {
+        actualizados.push(valores[1] as string[]);
+        return { rows: [], rowCount: (valores[1] as string[]).length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  } as unknown as PoolClient;
+
+  const app = express();
+  app.use('/api/operacion', crearOperacionRouter(async (_req, fn) => fn(mockDb)));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}/api/operacion`;
+
+  try {
+    const vacio = await fetch(`${base}/cancelar-lote`, {
+      method: 'POST',
+      headers: { origin: 'http://127.0.0.1:5173', 'content-type': 'application/json' },
+      body: JSON.stringify({ viajes: [] }),
+    });
+    assert.equal(vacio.status, 422);
+
+    const ok = await fetch(`${base}/cancelar-lote`, {
+      method: 'POST',
+      headers: { origin: 'http://127.0.0.1:5173', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        viajes: [
+          { id: idLibre, version: 2 },
+          { id: idReservado, version: 1 },
+        ],
+      }),
+    });
+    assert.equal(ok.status, 200);
+    const cuerpo = await ok.json();
+    assert.deepEqual(cuerpo.cancelados, [idLibre]);
+    assert.equal(cuerpo.omitidosConReservas, 1);
+    assert.equal(actualizados.length, 1);
+    assert.deepEqual(actualizados[0], [idLibre]);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+  }
 });

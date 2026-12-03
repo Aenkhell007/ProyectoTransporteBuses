@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { Contexto } from '../auth/contextoSesion';
 import {
   cambiarEstadoChofer,
   consultarPersonal,
@@ -30,7 +31,8 @@ function formatoFechaHora(iso: string): string {
 
 export default function PersonalGestion() {
   const [params, setParams] = useSearchParams();
-  const coopUrl = params.get('cooperativaId') ?? '';
+  const authUsuario = useContext(Contexto)?.usuario ?? null;
+  const coopUrl = params.get('cooperativaId') || authUsuario?.cooperativa?.id || '';
   const rutaCache = `/operacion/personal?cooperativaId=${encodeURIComponent(coopUrl)}`;
   const inicialCache = leerHttpCacheMeta<ContextoPersonal>(rutaCache)?.datos ?? null;
 
@@ -63,12 +65,17 @@ export default function PersonalGestion() {
       const coop = coopUrl || datos?.cooperativa.id || '';
       const ruta = `/operacion/personal?cooperativaId=${encodeURIComponent(coop)}`;
       const meta = leerHttpCacheMeta<ContextoPersonal>(ruta);
-      if (meta && !forzar && meta.edadMs <= 4_000) {
+      if (meta && !forzar && meta.edadMs <= 15_000) {
         setDatos(meta.datos);
         setCargando(false);
         return;
       }
-      if (!meta) setCargando(true);
+      if (meta) {
+        setDatos(meta.datos);
+        setCargando(false);
+      } else {
+        setCargando(true);
+      }
       setError('');
       try {
         const res = await consultarPersonal(coop, true);

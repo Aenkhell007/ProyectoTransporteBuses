@@ -18,6 +18,12 @@ function hoyEcuador() {
   });
 }
 
+function sumarDiasIso(fechaIso: string, dias: number): string {
+  return new Date(Date.parse(`${fechaIso}T12:00:00Z`) + dias * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+}
+
 const CHUNKS_OFICINA: Record<string, () => Promise<unknown>> = {
   "": () => import("../features/oficina/OficinaResumenPage"),
   ventas: () => import("../features/oficina/VentaOficinaReal"),
@@ -69,12 +75,22 @@ export function precargarDestinoPanel(
   if (variant === "cooperativa") {
     const cargador = CHUNKS_COOPERATIVA[clave];
     if (cargador) cargarChunkUnaVez(`coop:${clave}`, cargador);
-    if (clave === "buses" && coopId)
-      precargarHttp([`/mikel/buses?cooperativaId=${encodeURIComponent(coopId)}`]);
-    else if (clave === "personal" && coopId)
-      precargarHttp([`/operacion/personal?cooperativaId=${encodeURIComponent(coopId)}`]);
-    else if (clave === "grupos" && coopId)
-      precargarHttp([`/mikel/grupos?cooperativaId=${encodeURIComponent(coopId)}`]);
+    if (!coopId) return;
+    const enc = encodeURIComponent(coopId);
+    const hoy = hoyEcuador();
+    if (clave === "") {
+      precargarHttp([`/operacion/contexto?cooperativaId=${enc}&desde=${hoy}&hasta=${hoy}&vista=resumen`]);
+    } else if (clave === "buses") {
+      precargarHttp([`/mikel/buses?cooperativaId=${enc}`]);
+    } else if (clave === "personal") {
+      precargarHttp([`/operacion/personal?cooperativaId=${enc}`]);
+    } else if (clave === "grupos") {
+      precargarHttp([`/mikel/grupos?cooperativaId=${enc}`]);
+    } else if (clave === "frecuencias") {
+      precargarHttp([`/operacion/contexto?cooperativaId=${enc}&desde=${hoy}&hasta=${sumarDiasIso(hoy, 2)}&vista=frecuencias`]);
+    } else if (clave === "hoja-ruta") {
+      precargarHttp([`/operacion/contexto?cooperativaId=${enc}&desde=${hoy}&hasta=${sumarDiasIso(hoy, 6)}&vista=planificacion`]);
+    }
     return;
   }
 

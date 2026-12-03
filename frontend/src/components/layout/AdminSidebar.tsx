@@ -92,24 +92,30 @@ export function AdminSidebar({ sinLogo = false, variant, cooperativaId, puedeVer
             <p className="px-3 pb-3 text-xs uppercase text-indigo-200">{variant === "cooperativa" ? "Cooperativa" : "Administración"}</p>
           )}
           <ul className="space-y-1">
-            {secciones.map(({ ruta, nombre }) => (
-              <li key={ruta}>
-                <NavLink
-                  to={ruta}
-                  end={ruta === "."}
-                  onMouseEnter={() => precargarDestinoPanel(variant, ruta, cooperativaId)}
-                  onFocus={() => precargarDestinoPanel(variant, ruta, cooperativaId)}
-                  onTouchStart={() => precargarDestinoPanel(variant, ruta, cooperativaId)}
-                  onClick={() => setAbierto(false)}
-                  style={({ isActive }) => isActive && colorPrimario ? { backgroundColor: colorPrimario } : undefined}
-                  className={({ isActive }) => `flex min-h-11 items-center gap-3 rounded-md px-3 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${isActive ? "bg-[#e6001c] text-white" : "text-indigo-50 hover:bg-white/10"}`}
-                >
-                  <IconoBiblioteca nombre={({'.':'inicio',cooperativas:'personas',usuarios:'persona',reportes:'grafico',configuracion:'configuracion',ventas:'ventas',reservas:'calendario',comprobantes:'documento',reembolsos:'reembolso',abordaje:'documento',buses:'bus',grupos:'personas',frecuencias:'calendario','hoja-ruta':'ruta',personal:'personas'} as Record<string,NombreIconoBiblioteca>)[ruta]??'persona'}/>
+            {secciones.map(({ ruta, nombre }) => {
+              const preservarCoop = variant === "cooperativa" && Boolean(cooperativaId) && ruta !== "abordaje";
+              const destino = preservarCoop
+                ? `${ruta === "." ? "." : ruta}?cooperativaId=${encodeURIComponent(cooperativaId!)}`
+                : ruta;
+              return (
+                <li key={ruta}>
+                  <NavLink
+                    to={destino}
+                    end={ruta === "."}
+                    onMouseEnter={() => precargarDestinoPanel(variant, ruta, cooperativaId)}
+                    onFocus={() => precargarDestinoPanel(variant, ruta, cooperativaId)}
+                    onTouchStart={() => precargarDestinoPanel(variant, ruta, cooperativaId)}
+                    onClick={() => setAbierto(false)}
+                    style={({ isActive }) => isActive && colorPrimario ? { backgroundColor: colorPrimario } : undefined}
+                    className={({ isActive }) => `flex min-h-11 items-center gap-3 rounded-md px-3 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${isActive ? "bg-[#e6001c] text-white" : "text-indigo-50 hover:bg-white/10"}`}
+                  >
+                    <IconoBiblioteca nombre={({'.':'inicio',cooperativas:'personas',usuarios:'persona',reportes:'grafico',configuracion:'configuracion',ventas:'ventas',reservas:'calendario',comprobantes:'documento',reembolsos:'reembolso',abordaje:'documento',buses:'bus',grupos:'personas',frecuencias:'calendario','hoja-ruta':'ruta',personal:'personas'} as Record<string,NombreIconoBiblioteca>)[ruta]??'persona'}/>
 
-                  {nombre}
-                </NavLink>
-              </li>
-            ))}
+                    {nombre}
+                  </NavLink>
+                </li>
+              );
+            })}
           </ul>
         </nav>
 

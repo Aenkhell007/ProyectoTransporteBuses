@@ -20,6 +20,7 @@ import {
   Aviso,
   Estado,
   Icono,
+  Confirmacion,
   campo,
   boton,
   primario,
@@ -39,7 +40,10 @@ export default function HojaRutaGestion() {
   const [paradasDia, setParadasDia] = useState<Record<string, string[]>>({});
   const [avisos, setAvisos] = useState<string[]>([]);
   const [diaMovil, setDiaMovil] = useState(a.desde);
-  const [accionEnCurso, setAccionEnCurso] = useState<null | 'generar' | 'guardar' | 'publicar' | 'regla'>(null);
+  const [accionEnCurso, setAccionEnCurso] = useState<null | 'generar' | 'guardar' | 'publicar' | 'regla' | 'cancelar'>(null);
+  const [cancelacionPendiente, setCancelacionPendiente] = useState<
+    null | { modo: 'uno'; viaje: Viaje; etiqueta: string } | { modo: 'lote'; viajes: Viaje[] }
+  >(null);
   const [maxDiasInput, setMaxDiasInput] = useState<number>(5);
   const [descansoInput, setDescansoInput] = useState<number>(2);
   const [paradaInput, setParadaInput] = useState<number>(2);
@@ -561,6 +565,81 @@ export default function HojaRutaGestion() {
       ),
     [d?.viajes, d?.buses, frecuenciasGrupo, grupo, esTodos, ahoraMs],
   );
+
+  const cancelablesGrupo = useMemo(
+    () =>
+      (d?.viajes ?? []).filter(
+        (v) =>
+          ['BORRADOR', 'PUBLICADO'].includes(v.estado) &&
+          !v.id.startsWith('temp-') &&
+          Date.parse(v.salida) > ahoraMs &&
+          diasSet.has(v.fecha) &&
+          frecuenciasGrupo.some((f) => f.id === v.frecuencia_id) &&
+          (esTodos || !grupo || d?.buses.find((b) => b.id === v.bus_id)?.grupo_id === grupo),
+      ),
+    [d?.viajes, d?.buses, diasSet, frecuenciasGrupo, grupo, esTodos, ahoraMs],
+  );
+
+  async function confirmarCancelacion() {
+    if (!d || !cancelacionPendiente || accionEnCurso) return;
+    setAccionEnCurso('cancelar');
+    a.setError('');
+    a.setMensaje('');
+    try {
+      let textoRespuesta = '';
+      let clavesLimpiar: string[] = [];
+      if (cancelacionPendiente.modo === 'uno') {
+        const { viaje } = cancelacionPendiente;
+        const r = await guardarOperacion<{ mensaje: string }>(
+          'cancelar',
+          d.cooperativa.id,
+          { id: viaje.id, version: viaje.version },
+          'POST',
+        );
+        textoRespuesta = r.mensaje;
+        clavesLimpiar = [claveCelda(viaje.fecha, viaje.frecuencia_id)];
+      } else {
+        const { viajes } = cancelacionPendiente;
+        const r = await guardarOperacion<{
+          cancelados: string[];
+          omitidosConReservas: number;
+          omitidosEstado: number;
+          mensaje: string;
+        }>(
+          'cancelar-lote',
+          d.cooperativa.id,
+          { viajes: viajes.map((v) => ({ id: v.id, version: v.version })) },
+          'POST',
+        );
+        textoRespuesta = r.mensaje;
+        const idsCancelados = new Set(r.cancelados ?? []);
+        clavesLimpiar = viajes
+          .filter((v) => idsCancelados.has(v.id))
+          .map((v) => claveCelda(v.fecha, v.frecuencia_id));
+      }
+
+      if (clavesLimpiar.length > 0) {
+        setBorradorCeldas((prev) => {
+          const next = { ...prev };
+          for (const k of clavesLimpiar) delete next[k];
+          return next;
+        });
+        setBorradorConductores((prev) => {
+          const next = { ...prev };
+          for (const k of clavesLimpiar) delete next[k];
+          return next;
+        });
+      }
+      setCancelacionPendiente(null);
+      await a.cargar(true);
+      a.setMensaje(textoRespuesta);
+    } catch (e) {
+      setCancelacionPendiente(null);
+      a.setError(e instanceof Error ? e.message : 'No se pudo cancelar la salida.');
+    } finally {
+      setAccionEnCurso(null);
+    }
+  }
 
   async function guardarReglaJornada() {
     if (!d || accionEnCurso) return;
@@ -1115,9 +1194,34 @@ export default function HojaRutaGestion() {
                                     })()}
                                     {guardado?.estado === 'EN_RUTA' ? (
                                       <span className="shrink-0 font-semibold text-blue-700">En ruta</span>
-                                    ) : publicado ? (
-                                      <span className="shrink-0 font-semibold text-green-700">Publicada</span>
-                                    ) : null}
+                                    ) : (
+                                      <span className="flex shrink-0 items-center gap-1.5">
+                                        {publicado && (
+                                          <span className="font-semibold text-green-700">Publicada</span>
+                                        )}
+                                        {guardado &&
+                                          ['BORRADOR', 'PUBLICADO'].includes(guardado.estado) &&
+                                          !guardado.id.startsWith('temp-') &&
+                                          !vencida &&
+                                          d.permisos.operacion && (
+                                            <button
+                                              type="button"
+                                              disabled={accionEnCurso !== null}
+                                              onClick={() =>
+                                                setCancelacionPendiente({
+                                                  modo: 'uno',
+                                                  viaje: guardado,
+                                                  etiqueta: `${etiqueta(dia)} · ${f.codigo} (${f.hora})`,
+                                                })
+                                              }
+                                              className="rounded px-1.5 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-50 disabled:opacity-40"
+                                              title="Cancelar esta salida (solo si no tiene reservas activas)"
+                                            >
+                                              Cancelar
+                                            </button>
+                                          )}
+                                      </span>
+                                    )}
                                   </div>
                                 )}
                                 {!busSel && (guardado?.estado === 'EN_RUTA' ? (
@@ -1253,6 +1357,26 @@ export default function HojaRutaGestion() {
                                 })()}
                               </button>
                             )}
+                            {guardado &&
+                              ['BORRADOR', 'PUBLICADO'].includes(guardado.estado) &&
+                              !guardado.id.startsWith('temp-') &&
+                              !vencida &&
+                              d.permisos.operacion && (
+                                <button
+                                  type="button"
+                                  disabled={accionEnCurso !== null}
+                                  onClick={() =>
+                                    setCancelacionPendiente({
+                                      modo: 'uno',
+                                      viaje: guardado,
+                                      etiqueta: `${etiqueta(diaMovil)} · ${f.codigo} (${f.hora})`,
+                                    })
+                                  }
+                                  className="mt-1.5 block text-xs font-medium text-red-700 underline disabled:opacity-40"
+                                >
+                                  Cancelar salida
+                                </button>
+                              )}
                           </>
                         )}
                       </div>
@@ -1313,6 +1437,17 @@ export default function HojaRutaGestion() {
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
+              {d.permisos.operacion && cancelablesGrupo.length > 0 && (
+                <button
+                  type="button"
+                  className={boton + ' border-red-300 text-red-700 hover:bg-red-50'}
+                  disabled={accionEnCurso !== null}
+                  onClick={() => setCancelacionPendiente({ modo: 'lote', viajes: cancelablesGrupo })}
+                >
+                  <Icono nombre="cerrar" className="size-4" />
+                  Cancelar salidas ({cancelablesGrupo.length})
+                </button>
+              )}
               <button
                 type="button"
                 className={boton}
@@ -1483,6 +1618,38 @@ export default function HojaRutaGestion() {
           </div>
         );
       })()}
+
+      {cancelacionPendiente && (
+        <Confirmacion
+          titulo={
+            cancelacionPendiente.modo === 'uno'
+              ? 'Cancelar salida'
+              : `Cancelar ${cancelacionPendiente.viajes.length} salidas`
+          }
+          accion={
+            cancelacionPendiente.modo === 'uno'
+              ? 'Confirmar cancelación'
+              : 'Cancelar salidas elegibles'
+          }
+          ocupado={accionEnCurso === 'cancelar'}
+          cerrar={() => setCancelacionPendiente(null)}
+          confirmar={() => void confirmarCancelacion()}
+        >
+          {cancelacionPendiente.modo === 'uno' ? (
+            <p>
+              Se cancelará la salida <strong>{cancelacionPendiente.etiqueta}</strong>. Solo se
+              puede cancelar si no tiene reservas pendientes o confirmadas. Podrás volver a
+              asignar y publicar un viaje nuevo en esa celda.
+            </p>
+          ) : (
+            <p>
+              Se cancelarán hasta <strong>{cancelacionPendiente.viajes.length}</strong> salidas en
+              borrador o publicadas del rango visible. Las salidas que ya tengan reservas activas o
+              estén en ruta se conservarán intactas.
+            </p>
+          )}
+        </Confirmacion>
+      )}
     </section>
   );
 }

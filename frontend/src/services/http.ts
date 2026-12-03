@@ -19,6 +19,8 @@ const RUTAS_CACHE_LARGO = [
 ];
 const RUTAS_CACHE_CORTO = [
   '/operacion/contexto',
+  '/operacion/personal',
+  '/operacion/politica',
   '/operacion/reportes',
   '/operacion/politica-reembolso',
   '/mikel/buses',
